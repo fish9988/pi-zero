@@ -1,0 +1,133 @@
+name: Release Linux (Pi Zero)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.13; defaults to v<package.json version>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Build & Publish Linux x64 (AppImage + Arch pacman)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ZCODE_ENV: production
+      ZCODE_PREVIEW_IDENTITY: "0"
+      ZCODE_AUTO_UPDATE: "1"
+      ZCODE_UPDATE_PROVIDER: github
+      ZCODE_UPDATE_GITHUB_REPO: ${{ github.repository }}
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux packaging tools (libarchive / zstd / squashfs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools zstd squashfs-tools
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-linux-x64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-linux-x64-
+
+      - name: Resolve release version & tag
+        id: meta
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="v${version}"
+          fi
+          if [ "$tag" != "v${version}" ]; then
+            echo "Release tag ($tag) does not match package.json version (v${version})." >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${tag} version=${version}"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop production bundle
+        run: pnpm run build:bootstrap
+
+      - name: Package Linux x64 AppImage & Arch pacman (.pkg.tar.zst)
+        working-directory: packages/desktop
+        run: |
+          pnpm exec electron-builder --config electron-builder.config.js --linux AppImage pacman --x64 --publish never
+
+      - name: Verify artifacts & generate SHA256SUMS-linux.txt
+        working-directory: packages/desktop/dist
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          appimage="PiZero-${version}-linux-x86_64.AppImage"
+          pacman_pkg="PiZero-${version}-linux-x64.pkg.tar.zst"
+          yml="latest-linux.yml"
+          for f in "$appimage" "$pacman_pkg" "$yml"; do
+            if [ ! -f "$f" ]; then
+              echo "Missing expected release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "$appimage" "$pacman_pkg" "$yml" > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+
+      - name: Publish GitHub Release assets
+        working-directory: packages/desktop/dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          version="${{ steps.meta.outputs.version }}"
+          files=(
+            "PiZero-${version}-linux-x86_64.AppImage"
+            "PiZero-${version}-linux-x64.pkg.tar.zst"
+            "latest-linux.yml"
+            "SHA256SUMS-linux.txt"
+          )
+          if gh release view "$tag" --repo "${{ github.repository }}" --json isDraft >/dev/null 2>&1; then
+            echo "Release $tag already exists; uploading Linux assets with --clobber..."
+            gh release upload "$tag" "${files[@]}" --repo "${{ github.repository }}" --clobber
+          else
+            echo "Creating GitHub Release $tag..."
+            gh release create "$tag" "${files[@]}" \
+              --repo "${{ github.repository }}" \
+              --title "Pi Zero $tag" \
+              --generate-notes
+          fi

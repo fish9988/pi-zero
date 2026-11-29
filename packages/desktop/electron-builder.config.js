@@ -566,6 +566,7 @@ export default {
   // CI 环境下若这些字段缺失会在产物阶段直接失败。这里统一在构建配置补齐，避免依赖外部注入。
   extraMetadata: {
     name: desktopProductIdentity.linuxPackageName,
+    desktopName: `${desktopProductIdentity.linuxExecutableName}.desktop`,
     version: buildMetadata.appVersion,
     zcodeProductFlavor: desktopProductIdentity.flavor,
     homepage: "https://github.com/fish9988/pi-zero",
@@ -912,9 +913,20 @@ export default {
     artifactName: buildDesktopArtifactName("linux"),
     // desktop 包名是 scoped package（@zcode/desktop），electron-builder 默认会把
     // Linux executable/Icon 推成 @zcodedesktop。部分桌面环境无法按这个 icon name 命中
-    // hicolor 图标，最终回退成系统齿轮。这里固定成稳定的小写名称，让 Icon=zcode
-    // 与 /usr/share/icons/hicolor/*/apps/zcode.png 保持一致。
+    // hicolor 图标，最终回退成系统齿轮。这里固定成稳定的小写名称，让 Icon=pi-zero
+    // 与 /usr/share/icons/hicolor/*/apps/pi-zero.png 保持一致。
     executableName: desktopProductIdentity.linuxExecutableName,
+    syncDesktopName: true,
+    desktop: {
+      entry: {
+        Name: desktopProductIdentity.productName,
+        Comment: "Pi Zero - Local AI Coding Agent Workbench",
+        StartupWMClass: desktopProductIdentity.linuxExecutableName,
+        Terminal: "false",
+        Categories: "Development;IDE;",
+        MimeType: "x-scheme-handler/pizero;",
+      },
+    },
     category: "Development",
     maintainer: "Pi Zero <dev@pizero.dev>",
   },

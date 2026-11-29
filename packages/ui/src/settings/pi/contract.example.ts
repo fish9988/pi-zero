@@ -15,8 +15,10 @@ export const piKeybindingsNetworkExample: PiKeybindingsNetworkSectionProps = {
 
 export const piUsageAboutExample: PiUsageAboutSectionProps = {
   isDesktop: true,
+  autoCheckForUpdates: true,
   receivePreviewUpdates: false,
   autoDownloadAndInstallUpdates: true,
+  onAutoCheckForUpdatesChange: async () => {},
   onReceivePreviewUpdatesChange: async () => {},
   onAutoDownloadAndInstallUpdatesChange: async () => {},
 };

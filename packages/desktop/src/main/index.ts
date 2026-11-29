@@ -107,6 +107,7 @@ import {
   onAutoUpdaterStateChanged,
   refreshAutoUpdaterReleaseChannel,
   resolveUpdateFeedSourceFromStartupConfig,
+  setAutoCheckForUpdatesEnabled,
   syncAutoUpdaterStateToWindow,
   syncPostUpdateReleaseNotesToWindow,
   syncReadyUpdateToWindow,
@@ -1183,6 +1184,13 @@ function syncImmediateAppSettings(patch: ReturnType<typeof appSettingsPatchSchem
     reconcileKeepAwakeBlocker();
   }
 
+  if (typeof patch.autoCheckForUpdates === "boolean") {
+    setAutoCheckForUpdatesEnabled(
+      patch.autoCheckForUpdates,
+      "settings autoCheckForUpdates changed",
+    );
+  }
+
   if (typeof patch.receivePreviewUpdates === "boolean") {
     // receivePreviewUpdates 由 renderer host 写入 setting.json。
     // main 进程的自动更新器不会订阅 host 设置变化，必须借 syncAppSettings 这条即时通道刷新 manifest channel。
@@ -1209,6 +1217,7 @@ function syncImmediateAppSettings(patch: ReturnType<typeof appSettingsPatchSchem
 async function getAutoUpdatePreferences() {
   const settings = await mainSettingService.get();
   return {
+    autoCheckForUpdates: settings.autoCheckForUpdates !== false,
     autoDownloadAndInstallUpdates: settings.autoDownloadAndInstallUpdates ?? false,
   };
 }

@@ -16,8 +16,10 @@ export interface PiKeybindingsNetworkSectionProps extends PiWorkspaceScopedSecti
 
 export interface PiUsageAboutSectionProps {
   readonly isDesktop?: boolean | undefined;
+  readonly autoCheckForUpdates: boolean;
   readonly receivePreviewUpdates: boolean;
   readonly autoDownloadAndInstallUpdates: boolean;
+  readonly onAutoCheckForUpdatesChange: (enabled: boolean) => Promise<void>;
   readonly onReceivePreviewUpdatesChange: (enabled: boolean) => Promise<void>;
   readonly onAutoDownloadAndInstallUpdatesChange: (enabled: boolean) => Promise<void>;
 }

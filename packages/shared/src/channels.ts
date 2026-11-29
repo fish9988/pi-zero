@@ -545,6 +545,8 @@ export const PlatformChannels = {
   SkipUpdateVersion: "zcode:skip-update-version",
   /** Renderer → Main：用户确认重启安装更新 */
   QuitAndInstallUpdate: "zcode:quit-and-install-update",
+  /** Renderer → Main：获取系统中已安装的字体族名称列表（Linux fc-list 兜底） */
+  ListSystemFonts: "zcode:list-system-fonts",
   /** Renderer → Main：获取系统中已安装的编辑器/终端列表（含图标） */
   GetInstalledEditors: "zcode:get-installed-editors",
   GetFileApplications: "zcode:get-file-applications",
@@ -1390,8 +1392,13 @@ export interface PlatformChannelMap {
   [PlatformChannels.GetAutoUpdatePreferences]: {
     request: void;
     response: {
+      autoCheckForUpdates: boolean;
       autoDownloadAndInstallUpdates: boolean;
     };
+  };
+  [PlatformChannels.ListSystemFonts]: {
+    request: void;
+    response: string[];
   };
   [PlatformChannels.SetAutoDownloadAndInstallUpdates]: {
     request: boolean;

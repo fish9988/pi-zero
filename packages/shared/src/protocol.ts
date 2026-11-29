@@ -472,6 +472,8 @@ export interface AppSettings {
     releaseDate?: string;
     releaseNotesByLocale?: Partial<Record<Locale, { title: string; markdown: string }>>;
   };
+  /** 设置页“启动并定期自动检查更新”偏好；仅桌面端自动更新读取，默认开启。 */
+  autoCheckForUpdates?: boolean;
   /** 设置页“接收 preview 自动更新”偏好；仅桌面端自动更新读取。 */
   receivePreviewUpdates?: boolean;
   /** 设置页/更新弹窗“以后自动下载并安装更新”偏好；仅桌面端自动更新读取。 */

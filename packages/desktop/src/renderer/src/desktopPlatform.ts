@@ -202,7 +202,8 @@ export function createDesktopPlatform(options: {
     openUpdateStatusWindow: () => window.zcode.openUpdateStatusWindow?.() ?? Promise.resolve(),
     getAutoUpdatePreferences: () =>
       window.zcode.getAutoUpdatePreferences?.() ??
-      Promise.resolve({ autoDownloadAndInstallUpdates: false }),
+      Promise.resolve({ autoCheckForUpdates: true, autoDownloadAndInstallUpdates: false }),
+    listSystemFonts: () => window.zcode.listSystemFonts?.() ?? Promise.resolve([]),
     setAutoDownloadAndInstallUpdates: (enabled) =>
       window.zcode.setAutoDownloadAndInstallUpdates?.(enabled) ?? Promise.resolve(),
     getDesktopSessionActivity: () =>

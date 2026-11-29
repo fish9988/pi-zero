@@ -1,20 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { Card, CardContent } from "@/components/ui/card.js";
 import { Input } from "@/components/ui/input.js";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select.js";
 import { Switch } from "@/components/ui/switch.js";
-import { AppearanceSlider } from "./AppearancePrimitives.js";
+import { usePlatform } from "@/hooks/usePlatform.js";
+import { MAX_UI_FONT_SIZE_PX, MIN_UI_FONT_SIZE_PX } from "@/lib/uiFontSize.js";
+import type { CodePreviewSettings } from "@/store/index.js";
 import {
-  buildCssFontStack,
+  AppearanceSectionHeader,
+  AppearanceSettingRow,
+  AppearanceSlider,
+} from "./AppearancePrimitives.js";
+import {
   FALLBACK_CJK_FONTS,
   FALLBACK_MONO_FONTS,
   FALLBACK_WESTERN_FONTS,
@@ -50,29 +49,52 @@ const STRONG_WEIGHT_OPTIONS: Array<{ value: ChatStrongWeight; label: string }> =
   { value: 700, label: "700 标准粗体" },
 ];
 
-function FontFamilyField({
+function FontFamilyCombobox({
   label,
   value,
   placeholder,
   options,
-  datalistId,
   onChange,
 }: {
   label: string;
   value: string;
   placeholder: string;
   options: string[];
-  datalistId: string;
   onChange: (value: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const [filterText, setFilterText] = useState("");
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+        setFilterText("");
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [open]);
+
+  const filteredOptions = useMemo(() => {
+    const query = filterText.trim().toLowerCase();
+    if (!query) return options.slice(0, 80);
+    return options.filter((family) => family.toLowerCase().includes(query)).slice(0, 80);
+  }, [filterText, options]);
+
   return (
-    <div className="min-w-0 space-y-1.5">
+    <div ref={containerRef} className="relative min-w-0 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-ui-sm font-medium text-foreground">{label}</span>
         {value ? (
           <button
             type="button"
-            onClick={() => onChange("")}
+            onClick={() => {
+              onChange("");
+              setFilterText("");
+            }}
             className="inline-flex items-center gap-1 text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
           >
             <RotateCcw className="size-3" />
@@ -80,37 +102,109 @@ function FontFamilyField({
           </button>
         ) : null}
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        <Select
-          value={value || "__default__"}
-          onValueChange={(next) => onChange(next === "__default__" ? "" : next)}
-        >
-          <SelectTrigger size="default" className="w-full min-w-0 justify-between">
-            <SelectValue placeholder={placeholder} />
-          </SelectTrigger>
-          <SelectContent className="max-h-72">
-            <SelectItem value="__default__">跟随系统默认</SelectItem>
-            {options.map((family) => (
-              <SelectItem key={family} value={family}>
-                {family}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+
+      <div className="relative">
         <Input
-          list={datalistId}
           size="default"
-          value={value}
-          placeholder={placeholder}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          className="min-w-0"
+          value={open ? filterText : value}
+          placeholder={value || placeholder}
+          onFocus={() => {
+            setFilterText(value);
+            setOpen(true);
+          }}
+          onChange={(event) => {
+            const next = event.currentTarget.value;
+            setFilterText(next);
+            onChange(next);
+            if (!open) setOpen(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setOpen(false);
+              setFilterText("");
+              event.currentTarget.blur();
+            } else if (event.key === "Enter" && open && filteredOptions.length > 0) {
+              event.preventDefault();
+              const first = filteredOptions[0];
+              if (first) {
+                onChange(first);
+                setOpen(false);
+                setFilterText("");
+              }
+            }
+          }}
+          className="pr-8"
         />
-        <datalist id={datalistId}>
-          {options.map((family) => (
-            <option key={family} value={family} />
-          ))}
-        </datalist>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={`展开${label}列表`}
+          onClick={() => {
+            setOpen((prev) => {
+              const next = !prev;
+              if (next) setFilterText("");
+              return next;
+            });
+          }}
+          className="absolute inset-y-0 right-1.5 flex items-center px-1 text-foreground-subtle hover:text-foreground"
+        >
+          <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+        </button>
       </div>
+
+      {open ? (
+        <div className="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
+          <div className="flex items-center gap-1.5 border-b border-border px-2 py-1 text-ui-xs text-foreground-subtlest">
+            <Search className="size-3" />
+            <span>直接输入过滤或自定义字体名（共 {options.length} 个候选）</span>
+          </div>
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              onChange("");
+              setOpen(false);
+              setFilterText("");
+            }}
+            className={cn(
+              "mt-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm transition-colors hover:bg-hover",
+              !value ? "bg-selected font-medium text-foreground" : "text-foreground-subtle",
+            )}
+          >
+            <span>跟随系统默认</span>
+            {!value ? <Check className="size-3.5 text-brand" /> : null}
+          </button>
+          {filteredOptions.length === 0 ? (
+            <div className="px-2.5 py-2 text-ui-xs text-foreground-subtlest">
+              无匹配本机字体，回车或直接离开将保留手动输入的字体名
+            </div>
+          ) : (
+            filteredOptions.map((family) => {
+              const active = value.toLowerCase() === family.toLowerCase();
+              return (
+                <button
+                  key={family}
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    onChange(family);
+                    setOpen(false);
+                    setFilterText("");
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm transition-colors hover:bg-hover",
+                    active ? "bg-selected font-medium text-foreground" : "text-foreground",
+                  )}
+                  style={{ fontFamily: `"${family}", system-ui, sans-serif` }}
+                >
+                  <span className="truncate">{family}</span>
+                  {active ? <Check className="size-3.5 shrink-0 text-brand" /> : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -151,7 +245,24 @@ function WeightSegmentPicker({
   );
 }
 
-export function FontCustomizeCard() {
+export function FontCustomizeCard({
+  uiFontSizePx,
+  setUiFontSizePx,
+  codePreviewSettings,
+  setCodePreviewSettings,
+  isMacDesktop,
+  fontSmoothingEnabled,
+  setFontSmoothingEnabled,
+}: {
+  uiFontSizePx: number;
+  setUiFontSizePx: (fontSizePx: number) => void;
+  codePreviewSettings: CodePreviewSettings;
+  setCodePreviewSettings: (settings: Partial<CodePreviewSettings>) => void;
+  isMacDesktop: boolean;
+  fontSmoothingEnabled: boolean;
+  setFontSmoothingEnabled: (enabled: boolean) => void;
+}) {
+  const platform = usePlatform();
   const fonts = useCustomAppearanceStore((state) => state.config.fonts);
   const updateConfig = useCustomAppearanceStore((state) => state.updateConfig);
 
@@ -161,54 +272,47 @@ export function FontCustomizeCard() {
 
   const loadLocalFonts = useCallback(async () => {
     setLoadStatus("loading");
-    const result = await querySystemLocalFonts();
+    const result = await querySystemLocalFonts(platform.listSystemFonts);
     setLoadStatus(result.status);
     setLocalFonts(result.fonts);
-  }, []);
+  }, [platform.listSystemFonts]);
 
   useEffect(() => {
     void loadLocalFonts();
   }, [loadLocalFonts]);
 
-  const westernTextOptions =
-    localFonts.length > 0
-      ? [
-          ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
-          ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
-        ]
-      : Array.from(new Set([...FALLBACK_WESTERN_FONTS, ...FALLBACK_CJK_FONTS]));
-
-  const cjkOptions =
-    localFonts.length > 0
-      ? [
-          ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
-          ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
-        ]
-      : FALLBACK_CJK_FONTS;
-
-  const monoOptions =
-    localFonts.length > 0
-      ? [
-          ...localFonts.filter((f) => f.isLikelyMono && !f.isLikelyCjk).map((f) => f.family),
-          ...localFonts.filter((f) => f.isLikelyMono && f.isLikelyCjk).map((f) => f.family),
-          ...localFonts.filter((f) => !f.isLikelyMono).map((f) => f.family),
-        ]
-      : FALLBACK_MONO_FONTS;
-
-  const previewUiStack = buildCssFontStack(
-    fonts.ui.westernFamily,
-    fonts.ui.cjkFamily,
-    "system-ui, sans-serif",
+  const westernTextOptions = useMemo(
+    () =>
+      localFonts.length > 0
+        ? [
+            ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
+            ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
+          ]
+        : Array.from(new Set([...FALLBACK_WESTERN_FONTS, ...FALLBACK_CJK_FONTS])),
+    [localFonts],
   );
-  const previewChatStack = buildCssFontStack(
-    fonts.chat.westernFamily,
-    fonts.chat.cjkFamily,
-    previewUiStack,
+
+  const cjkOptions = useMemo(
+    () =>
+      localFonts.length > 0
+        ? [
+            ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
+            ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
+          ]
+        : FALLBACK_CJK_FONTS,
+    [localFonts],
   );
-  const previewMonoStack = buildCssFontStack(
-    fonts.mono.westernFamily,
-    fonts.mono.cjkFamily,
-    '"Cascadia Mono", "JetBrains Mono", ui-monospace, monospace',
+
+  const monoOptions = useMemo(
+    () =>
+      localFonts.length > 0
+        ? [
+            ...localFonts.filter((f) => f.isLikelyMono && !f.isLikelyCjk).map((f) => f.family),
+            ...localFonts.filter((f) => f.isLikelyMono && f.isLikelyCjk).map((f) => f.family),
+            ...localFonts.filter((f) => !f.isLikelyMono).map((f) => f.family),
+          ]
+        : FALLBACK_MONO_FONTS,
+    [localFonts],
   );
 
   const hasCustomScope = (scope: FontScope): boolean => {
@@ -223,13 +327,13 @@ export function FontCustomizeCard() {
       ? "如 JetBrains Mono、Cascadia Code"
       : activeScope === "chat"
         ? "如 Georgia、Inter"
-        : "如 Segoe UI、Inter";
+        : "如 Inter、Segoe UI";
   const cjkPlaceholder =
     activeScope === "mono"
-      ? "如 Sarasa Term SC、微软雅黑"
+      ? "如 Sarasa Term SC、Noto Sans CJK SC"
       : activeScope === "chat"
         ? "如 Sarasa UI SC、霞鹜文楷"
-        : "如 Sarasa UI SC、微软雅黑";
+        : "如 Sarasa UI SC、Noto Sans CJK SC";
 
   const updateActiveFont = (
     patch: Partial<{ westernFamily: string; cjkFamily: string; weight: number }>,
@@ -238,6 +342,8 @@ export function FontCustomizeCard() {
       ...prev,
       fonts: {
         ...prev.fonts,
+        enabled: true,
+        activePairingPresetId: "",
         [activeScope]: {
           ...prev.fonts[activeScope],
           ...patch,
@@ -250,11 +356,13 @@ export function FontCustomizeCard() {
   const availableFamilyNames = loadStatus === "ready" ? localFonts.map((f) => f.family) : [];
 
   const applyFontPairingPreset = (preset: FontPairingPreset) => {
+    const isSystemReset = preset.id === "system-default";
     updateConfig((prev) => ({
       ...prev,
       fonts: {
         ...prev.fonts,
-        enabled: true,
+        enabled: !isSystemReset,
+        activePairingPresetId: preset.id,
         ui: {
           westernFamily: resolveFontCandidate(preset.ui.westernCandidates, availableFamilyNames),
           cjkFamily: resolveFontCandidate(preset.ui.cjkCandidates, availableFamilyNames),
@@ -277,98 +385,149 @@ export function FontCustomizeCard() {
     }));
   };
 
+  const activePairingId = fonts.activePairingPresetId || (!fonts.enabled ? "system-default" : "");
+
   return (
-    <Card className="overflow-hidden rounded-xl border border-border bg-card py-0 shadow-none">
-      <CardContent className="space-y-0 px-0">
-        {/* Header row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-ui-base font-medium text-foreground">界面与代码字体</div>
-            <div className="mt-0.5 text-ui-sm leading-5 text-foreground-subtle">
-              独立搭配界面 UI、聊天正文与等宽代码的中英文字体、字重与行距。
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={loadStatus === "loading"}
-              onClick={() => void loadLocalFonts()}
-            >
-              <RefreshCw className={cn("size-3", loadStatus === "loading" && "animate-spin")} />
-              {loadStatus === "ready"
-                ? `${localFonts.length} 个本机字体`
-                : loadStatus === "denied"
-                  ? "授权读取字体"
-                  : "扫描本机字体"}
-            </Button>
-            <Switch
-              aria-label="启用独立字体设定"
-              checked={fonts.enabled}
-              onCheckedChange={(checked) =>
-                updateConfig((prev) => ({
-                  ...prev,
-                  fonts: { ...prev.fonts, enabled: checked },
-                }))
-              }
-            />
-          </div>
-        </div>
-
-        {fonts.enabled ? (
-          <>
-            {/* Compact live typography preview strip */}
-            <div className="border-t border-border bg-surface/50 px-4 py-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-ui-xs font-medium text-foreground-subtlest">
-                  实时排版预览
-                </span>
-                <span className="font-mono text-ui-xs tabular-nums text-foreground-subtlest">
-                  {fonts.chat.fontSizePx}px · 行距 {fonts.chat.lineHeight.toFixed(2)} · W
-                  {activeConfig.weight} / B{resolvedStrongWeight}
-                </span>
+    <div className="min-w-0 space-y-6">
+      {/* 1. 统一字号与行距卡片（收口原分散在 3 处的字号设置） */}
+      <section className="min-w-0 space-y-3">
+        <AppearanceSectionHeader
+          title="字号与行距"
+          description="集中调节界面框架、聊天正文与代码块的字号和行距，顶部预览实时同步。"
+        />
+        <Card className="overflow-hidden rounded-xl border border-border bg-card py-0 shadow-none">
+          <CardContent className="space-y-0 px-0">
+            <div className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-2">
+              <div data-settings-search-id="settings.uiFontSize">
+                <AppearanceSlider
+                  label="界面整体字号"
+                  ariaLabel="界面整体字号"
+                  valueLabel={`${uiFontSizePx} px`}
+                  min={MIN_UI_FONT_SIZE_PX}
+                  max={MAX_UI_FONT_SIZE_PX}
+                  step={1}
+                  value={uiFontSizePx}
+                  onChange={setUiFontSizePx}
+                />
               </div>
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2.5">
-                <div
-                  className="text-foreground"
-                  style={{
-                    fontFamily:
-                      activeScope === "ui"
-                        ? `var(--font-sans, ${previewUiStack})`
-                        : `var(--zcode-chat-font, var(--font-sans, ${previewChatStack}))`,
-                    fontSize: `${fonts.chat.fontSizePx}px`,
-                    lineHeight: fonts.chat.lineHeight,
-                    fontWeight: activeScope === "ui" ? fonts.ui.weight : fonts.chat.weight,
-                  }}
-                >
-                  Aa Bb 2026 · 普通正文与{" "}
-                  <strong style={{ fontWeight: resolvedStrongWeight }}>Gemini 100% 粗体混排</strong>
-                  、
-                  <code
-                    className="rounded-[4px] bg-[var(--color-markdown-inline-code-bg,color-mix(in_srgb,var(--color-markdown-inline-code)_55%,transparent))] px-[0.35em] py-[0.08em] text-[0.9em] text-[var(--color-markdown-inline-code-fg,var(--color-foreground))]"
-                    style={{
-                      fontFamily: `var(--font-mono, ${previewMonoStack})`,
-                      fontWeight: fonts.mono.weight,
-                    }}
-                  >
-                    pi-fold
-                  </code>{" "}
-                  行内代码效果
-                </div>
-                <div
-                  className="truncate text-ui-sm text-foreground-subtle"
-                  style={{
-                    fontFamily: `var(--font-mono, ${previewMonoStack})`,
-                    fontWeight: fonts.mono.weight,
-                  }}
-                >
-                  const pi = true; // 0O 1lI 等宽代码与路径预览
-                </div>
+              <div data-settings-search-id="settings.fontSize">
+                <AppearanceSlider
+                  label="代码块字号"
+                  ariaLabel="代码块字号"
+                  valueLabel={`${codePreviewSettings.fontSizePx} px`}
+                  min={12}
+                  max={20}
+                  step={1}
+                  value={codePreviewSettings.fontSizePx}
+                  onChange={(fontSizePx) => setCodePreviewSettings({ fontSizePx })}
+                />
               </div>
+              <AppearanceSlider
+                label="聊天正文字号"
+                ariaLabel="聊天正文字号"
+                valueLabel={`${fonts.chat.fontSizePx} px`}
+                min={12}
+                max={22}
+                step={1}
+                value={fonts.chat.fontSizePx}
+                onChange={(fontSizePx) =>
+                  updateConfig((prev) => ({
+                    ...prev,
+                    fonts: {
+                      ...prev.fonts,
+                      enabled: true,
+                      activePairingPresetId: "",
+                      chat: { ...prev.fonts.chat, fontSizePx },
+                    },
+                  }))
+                }
+              />
+              <AppearanceSlider
+                label="聊天正文行距"
+                ariaLabel="聊天正文行距"
+                valueLabel={fonts.chat.lineHeight.toFixed(2)}
+                min={1.35}
+                max={2.1}
+                step={0.05}
+                value={fonts.chat.lineHeight}
+                onChange={(lineHeight) =>
+                  updateConfig((prev) => ({
+                    ...prev,
+                    fonts: {
+                      ...prev.fonts,
+                      enabled: true,
+                      activePairingPresetId: "",
+                      chat: { ...prev.fonts.chat, lineHeight },
+                    },
+                  }))
+                }
+              />
             </div>
 
-            {/* Quick curated font pairing presets */}
+            {isMacDesktop ? (
+              <AppearanceSettingRow
+                label="字体抗锯齿平滑（macOS）"
+                description="在 Retina 屏幕上使用更克制的子像素灰度抗锯齿渲染文字。"
+                control={
+                  <Switch
+                    data-testid="font-smoothing-switch"
+                    aria-label="字体抗锯齿平滑"
+                    checked={fontSmoothingEnabled}
+                    onCheckedChange={setFontSmoothingEnabled}
+                  />
+                }
+              />
+            ) : null}
+          </CardContent>
+        </Card>
+      </section>
+
+      {/* 2. 字体族与字重搭配 */}
+      <section className="min-w-0 space-y-3">
+        <AppearanceSectionHeader
+          title="字体搭配与字重"
+          description="一键应用推荐中英文字体组合，或分别细调界面 UI、聊天正文与等宽代码字体栈。"
+        />
+
+        <Card className="overflow-visible rounded-xl border border-border bg-card py-0 shadow-none">
+          <CardContent className="space-y-0 px-0">
+            {/* Header row */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-ui-base font-medium text-foreground">启用自定义字体栈</div>
+                <div className="mt-0.5 text-ui-sm leading-5 text-foreground-subtle">
+                  支持中英文双槽位混排与独立字重；关闭时自动恢复系统默认字体。
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loadStatus === "loading"}
+                  onClick={() => void loadLocalFonts()}
+                >
+                  <RefreshCw className={cn("size-3", loadStatus === "loading" && "animate-spin")} />
+                  {loadStatus === "ready"
+                    ? `${localFonts.length} 个本机字体`
+                    : loadStatus === "denied"
+                      ? "重新扫描字体"
+                      : "扫描本机字体"}
+                </Button>
+                <Switch
+                  aria-label="启用自定义字体栈"
+                  checked={fonts.enabled}
+                  onCheckedChange={(checked) =>
+                    updateConfig((prev) => ({
+                      ...prev,
+                      fonts: { ...prev.fonts, enabled: checked },
+                    }))
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Quick curated font pairing presets with active state */}
             <div className="space-y-2 border-t border-border px-4 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-ui-xs font-medium text-foreground-subtle">一键字体搭配</span>
@@ -377,176 +536,156 @@ export function FontCustomizeCard() {
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {BUILTIN_FONT_PAIRING_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => applyFontPairingPreset(preset)}
-                    className="flex flex-col items-start gap-0.5 rounded-lg border border-border bg-surface/60 px-3 py-2 text-left transition-colors hover:border-border-hover hover:bg-hover"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-ui-sm font-medium text-foreground">{preset.name}</span>
-                      <span className="rounded-full bg-brand/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-brand">
-                        {preset.badge}
+                {BUILTIN_FONT_PAIRING_PRESETS.map((preset) => {
+                  const active = activePairingId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => applyFontPairingPreset(preset)}
+                      className={cn(
+                        "flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                        active
+                          ? "border-brand bg-card ring-1 ring-brand/40"
+                          : "border-border bg-surface/60 hover:border-border-hover hover:bg-hover",
+                      )}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-ui-sm font-medium text-foreground">
+                          {active ? <Check className="size-3.5 text-brand" /> : null}
+                          {preset.name}
+                        </span>
+                        <span className="rounded-full bg-brand/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-brand">
+                          {preset.badge}
+                        </span>
+                      </div>
+                      <span className="text-ui-xs leading-snug text-foreground-subtle">
+                        {preset.description}
                       </span>
-                    </div>
-                    <span className="text-ui-xs leading-snug text-foreground-subtle">
-                      {preset.description}
-                    </span>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Segmented font tier tabs + structured fields */}
-            <div className="space-y-4 border-t border-border px-4 py-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div
-                  role="tablist"
-                  aria-label="字体作用域"
-                  className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
-                >
-                  {FONT_SCOPE_TABS.map((tab) => {
-                    const active = activeScope === tab.id;
-                    const customized = hasCustomScope(tab.id);
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setActiveScope(tab.id)}
-                        className={cn(
-                          "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium transition-colors",
-                          active
-                            ? "bg-card text-foreground shadow-xs"
-                            : "text-foreground-subtle hover:text-foreground",
-                        )}
-                      >
-                        <span>{tab.label}</span>
-                        {customized ? (
-                          <span className="size-1.5 rounded-full bg-brand" aria-hidden="true" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-                <span className="text-ui-xs text-foreground-subtlest">
-                  {activeScope === "ui"
-                    ? "应用于侧栏、导航、菜单与按钮"
-                    : activeScope === "chat"
-                      ? "应用于对话正文、气泡与输入框"
-                      : "应用于代码块、路径与终端输出"}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <FontFamilyField
-                  label={activeScope === "mono" ? "代码西文字体" : "西文 / 数字字体"}
-                  value={activeConfig.westernFamily}
-                  placeholder={westernPlaceholder}
-                  options={westernOptions}
-                  datalistId={`zcode-font-${activeScope}-west`}
-                  onChange={(westernFamily) => updateActiveFont({ westernFamily })}
-                />
-                <FontFamilyField
-                  label={activeScope === "mono" ? "代码中文搭配" : "中文字体"}
-                  value={activeConfig.cjkFamily}
-                  placeholder={cjkPlaceholder}
-                  options={cjkOptions}
-                  datalistId={`zcode-font-${activeScope}-cjk`}
-                  onChange={(cjkFamily) => updateActiveFont({ cjkFamily })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-ui-sm font-medium text-foreground">字重</span>
-                <WeightSegmentPicker
-                  value={activeConfig.weight}
-                  onChange={(weight) => updateActiveFont({ weight })}
-                />
-              </div>
-
-              {activeScope === "chat" ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-ui-sm font-medium text-foreground">正文粗体强调</span>
-                    <span className="font-mono text-ui-xs tabular-nums text-foreground-subtlest">
-                      当前生效 {resolvedStrongWeight}
-                    </span>
-                  </div>
+            {/* Segmented font tier tabs + structured combobox fields */}
+            {fonts.enabled ? (
+              <div className="space-y-4 border-t border-border px-4 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div
-                    role="group"
-                    aria-label="正文粗体强调字重"
-                    className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface p-0.5"
+                    role="tablist"
+                    aria-label="字体作用域"
+                    className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
                   >
-                    {STRONG_WEIGHT_OPTIONS.map((option) => {
-                      const active = fonts.chat.strongWeight === option.value;
+                    {FONT_SCOPE_TABS.map((tab) => {
+                      const active = activeScope === tab.id;
+                      const customized = hasCustomScope(tab.id);
                       return (
                         <button
-                          key={String(option.value)}
+                          key={tab.id}
                           type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            updateConfig((prev) => ({
-                              ...prev,
-                              fonts: {
-                                ...prev.fonts,
-                                chat: { ...prev.fonts.chat, strongWeight: option.value },
-                              },
-                            }))
-                          }
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setActiveScope(tab.id)}
                           className={cn(
-                            "h-6 truncate rounded-md px-1.5 text-ui-xs font-medium transition-colors",
+                            "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium transition-colors",
                             active
                               ? "bg-card text-foreground shadow-xs"
                               : "text-foreground-subtle hover:text-foreground",
                           )}
                         >
-                          {option.label}
+                          <span>{tab.label}</span>
+                          {customized ? (
+                            <span className="size-1.5 rounded-full bg-brand" aria-hidden="true" />
+                          ) : null}
                         </button>
                       );
                     })}
                   </div>
+                  <span className="text-ui-xs text-foreground-subtlest">
+                    {activeScope === "ui"
+                      ? "应用于侧栏、导航、菜单与按钮"
+                      : activeScope === "chat"
+                        ? "应用于对话正文、气泡与输入框"
+                        : "应用于代码块、路径与终端输出"}
+                  </span>
                 </div>
-              ) : null}
 
-              {activeScope === "chat" ? (
-                <div className="grid grid-cols-1 gap-4 border-t border-border pt-3.5 sm:grid-cols-2">
-                  <AppearanceSlider
-                    label="聊天正文字号"
-                    valueLabel={`${fonts.chat.fontSizePx} px`}
-                    min={12}
-                    max={22}
-                    step={1}
-                    value={fonts.chat.fontSizePx}
-                    onChange={(fontSizePx) =>
-                      updateConfig((prev) => ({
-                        ...prev,
-                        fonts: { ...prev.fonts, chat: { ...prev.fonts.chat, fontSizePx } },
-                      }))
-                    }
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FontFamilyCombobox
+                    label={activeScope === "mono" ? "代码西文字体" : "西文 / 数字字体"}
+                    value={activeConfig.westernFamily}
+                    placeholder={westernPlaceholder}
+                    options={westernOptions}
+                    onChange={(westernFamily) => updateActiveFont({ westernFamily })}
                   />
-                  <AppearanceSlider
-                    label="聊天正文行距"
-                    valueLabel={fonts.chat.lineHeight.toFixed(2)}
-                    min={1.35}
-                    max={2.1}
-                    step={0.05}
-                    value={fonts.chat.lineHeight}
-                    onChange={(lineHeight) =>
-                      updateConfig((prev) => ({
-                        ...prev,
-                        fonts: { ...prev.fonts, chat: { ...prev.fonts.chat, lineHeight } },
-                      }))
-                    }
+                  <FontFamilyCombobox
+                    label={activeScope === "mono" ? "代码中文搭配" : "中文字体"}
+                    value={activeConfig.cjkFamily}
+                    placeholder={cjkPlaceholder}
+                    options={cjkOptions}
+                    onChange={(cjkFamily) => updateActiveFont({ cjkFamily })}
                   />
                 </div>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-      </CardContent>
-    </Card>
+
+                <div className="space-y-1.5">
+                  <span className="text-ui-sm font-medium text-foreground">字重</span>
+                  <WeightSegmentPicker
+                    value={activeConfig.weight}
+                    onChange={(weight) => updateActiveFont({ weight })}
+                  />
+                </div>
+
+                {activeScope === "chat" ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ui-sm font-medium text-foreground">正文粗体强调</span>
+                      <span className="font-mono text-ui-xs tabular-nums text-foreground-subtlest">
+                        当前生效 {resolvedStrongWeight}
+                      </span>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="正文粗体强调字重"
+                      className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface p-0.5"
+                    >
+                      {STRONG_WEIGHT_OPTIONS.map((option) => {
+                        const active = fonts.chat.strongWeight === option.value;
+                        return (
+                          <button
+                            key={String(option.value)}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              updateConfig((prev) => ({
+                                ...prev,
+                                fonts: {
+                                  ...prev.fonts,
+                                  activePairingPresetId: "",
+                                  chat: { ...prev.fonts.chat, strongWeight: option.value },
+                                },
+                              }))
+                            }
+                            className={cn(
+                              "h-6 truncate rounded-md px-1.5 text-ui-xs font-medium transition-colors",
+                              active
+                                ? "bg-card text-foreground shadow-xs"
+                                : "text-foreground-subtle hover:text-foreground",
+                            )}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      </section>
+    </div>
   );
 }

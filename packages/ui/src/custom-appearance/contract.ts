@@ -1,5 +1,6 @@
 export type {
   AppearancePreset,
+  AppearanceTabId,
   CustomAppearanceConfig,
   CustomBaseMode,
   CustomCssConfig,

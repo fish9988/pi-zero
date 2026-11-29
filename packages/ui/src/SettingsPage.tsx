@@ -853,6 +853,7 @@ export function SettingsPage({
     desktopChromiumHardwareAccelerationEnabled,
     setDesktopChromiumHardwareAccelerationEnabled,
   ] = useState(true);
+  const [autoCheckForUpdates, setAutoCheckForUpdates] = useState(true);
   const [receivePreviewUpdates, setReceivePreviewUpdates] = useState(false);
   const [autoDownloadAndInstallUpdates, setAutoDownloadAndInstallUpdates] = useState(false);
   const [messageStreamShowReasoning, setMessageStreamShowReasoning] = useState(true);
@@ -991,6 +992,7 @@ export function SettingsPage({
     setMessageStreamShowReasoning(sharedSettings.messageStreamShowReasoning ?? true);
     setMessageStreamShowTodos(sharedSettings.messageStreamShowTodos ?? false);
     setZCodeInteractionBehavior(sharedSettings.zcodeInteractionBehavior ?? "queue");
+    setAutoCheckForUpdates(sharedSettings.autoCheckForUpdates ?? true);
     setReceivePreviewUpdates(sharedSettings.receivePreviewUpdates ?? false);
     setAutoDownloadAndInstallUpdates(sharedSettings.autoDownloadAndInstallUpdates ?? false);
   }, [sharedSettings]);
@@ -1311,6 +1313,22 @@ export function SettingsPage({
       );
     },
     [localHostServices.settingService, intl],
+  );
+  const handleAutoCheckForUpdatesChange = useCallback(
+    async (enabled: boolean) => {
+      await runSettingsActionAsync({
+        featureId: "settings.update",
+        action: "toggle_auto_update",
+        trigger: "switch",
+        operation: () => updateSharedSettings({ autoCheckForUpdates: enabled }),
+        completed: {
+          resultSource: "shared_settings",
+          stateAfter: enabled ? "enabled" : "disabled",
+        },
+      });
+      setAutoCheckForUpdates(enabled);
+    },
+    [updateSharedSettings],
   );
   const handleReceivePreviewUpdatesChange = useCallback(
     async (enabled: boolean) => {
@@ -1800,6 +1818,7 @@ export function SettingsPage({
                               desktopChromiumHardwareAccelerationEnabled={
                                 desktopChromiumHardwareAccelerationEnabled
                               }
+                              autoCheckForUpdates={autoCheckForUpdates}
                               receivePreviewUpdates={receivePreviewUpdates}
                               autoDownloadAndInstallUpdates={autoDownloadAndInstallUpdates}
                               dataBaseDir={dataBaseDir}
@@ -1858,6 +1877,7 @@ export function SettingsPage({
                               onDesktopChromiumHardwareAccelerationChange={
                                 handleDesktopChromiumHardwareAccelerationChange
                               }
+                              onAutoCheckForUpdatesChange={handleAutoCheckForUpdatesChange}
                               onReceivePreviewUpdatesChange={handleReceivePreviewUpdatesChange}
                               onAutoDownloadAndInstallUpdatesChange={
                                 handleAutoDownloadAndInstallUpdatesChange
@@ -1913,7 +1933,8 @@ export function SettingsPage({
                                 onOpenMigration={requestMigrationDialog}
                               />
                             ) : null
-                          ) : activeSection === "remoteDevices" ? null : activeSection === "appearance" ? (
+                          ) : activeSection === "remoteDevices" ? null : activeSection ===
+                            "appearance" ? (
                             <AppearanceSectionContent
                               isMacDesktop={Boolean(isDesktop && isMacDesktop)}
                               fontSmoothingEnabled={fontSmoothingEnabled}
@@ -2089,8 +2110,10 @@ export function SettingsPage({
                             <ServiceProvider services={localHostServices}>
                               <PiUsageAboutSection
                                 isDesktop={Boolean(isDesktop)}
+                                autoCheckForUpdates={autoCheckForUpdates}
                                 receivePreviewUpdates={receivePreviewUpdates}
                                 autoDownloadAndInstallUpdates={autoDownloadAndInstallUpdates}
+                                onAutoCheckForUpdatesChange={handleAutoCheckForUpdatesChange}
                                 onReceivePreviewUpdatesChange={handleReceivePreviewUpdatesChange}
                                 onAutoDownloadAndInstallUpdatesChange={
                                   handleAutoDownloadAndInstallUpdatesChange

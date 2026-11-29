@@ -11,6 +11,7 @@ import {
   DEFAULT_APP_TOOL_SEARCH_MODE,
   LOCALE_NATIVE_NAMES,
   SUPPORTED_LOCALES,
+  ZCODE_UPDATE_PROVIDER,
 } from "@zcode/shared";
 import {
   TID_SETTINGS_ASK_USER_QUESTION_AUTO_RESOLUTION_SWITCH,
@@ -144,6 +145,7 @@ export function GeneralSectionContent({
   closeToTrayOnWindows,
   keepAwakeWhileRunning = false,
   desktopChromiumHardwareAccelerationEnabled = true,
+  autoCheckForUpdates = true,
   receivePreviewUpdates,
   autoDownloadAndInstallUpdates,
   dataBaseDir,
@@ -174,6 +176,7 @@ export function GeneralSectionContent({
   onCloseToTrayOnWindowsChange,
   onKeepAwakeWhileRunningChange = async () => {},
   onDesktopChromiumHardwareAccelerationChange = async () => {},
+  onAutoCheckForUpdatesChange = async () => {},
   onReceivePreviewUpdatesChange,
   onAutoDownloadAndInstallUpdatesChange,
 }: {
@@ -188,6 +191,7 @@ export function GeneralSectionContent({
   mobilePushEnabled?: boolean;
   onMobilePushEnabledChange?: (enabled: boolean) => Promise<void>;
   desktopChromiumHardwareAccelerationEnabled?: boolean;
+  autoCheckForUpdates?: boolean;
   receivePreviewUpdates: boolean;
   autoDownloadAndInstallUpdates: boolean;
   dataBaseDir: string;
@@ -228,11 +232,12 @@ export function GeneralSectionContent({
   onCloseToTrayOnWindowsChange: (enabled: boolean) => Promise<void>;
   onKeepAwakeWhileRunningChange?: (enabled: boolean) => Promise<void>;
   onDesktopChromiumHardwareAccelerationChange?: (enabled: boolean) => Promise<void>;
+  onAutoCheckForUpdatesChange?: (enabled: boolean) => Promise<void>;
   onReceivePreviewUpdatesChange: (enabled: boolean) => Promise<void>;
   onAutoDownloadAndInstallUpdatesChange: (enabled: boolean) => Promise<void>;
   onOpenOnboardingDialog: () => void;
 }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   // 部分 SSR 单测会用精简 props 直接渲染本组件，新增终端设置项后旧 helper 未必同步传值。
   // 这里把运行时缺省值兜到“继承系统 profile”，避免 undefined.trim() 把无关测试打断。
   const [localTerminalFontFamily, setLocalTerminalFontFamily] = useState(terminalFontFamily);
@@ -622,21 +627,42 @@ export function GeneralSectionContent({
               }
             />
             <SettingsRow
-              searchId="settings.receivePreviewUpdates"
-              label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-              description={intl.formatMessage({
-                id: "settings.receivePreviewUpdatesDescription",
-              })}
+              label={locale.startsWith("zh") ? "自动检查更新" : "Automatically check for updates"}
+              description={
+                locale.startsWith("zh")
+                  ? "启动应用时与后台定期检查 GitHub Releases 新版本（关闭后仍可手动检查）。"
+                  : "Check GitHub Releases on startup and periodically in the background."
+              }
               control={
                 <Switch
-                  aria-label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-                  checked={receivePreviewUpdates}
+                  aria-label={
+                    locale.startsWith("zh") ? "自动检查更新" : "Automatically check for updates"
+                  }
+                  checked={autoCheckForUpdates}
                   onCheckedChange={(checked) => {
-                    void onReceivePreviewUpdatesChange(checked);
+                    void onAutoCheckForUpdatesChange(checked);
                   }}
                 />
               }
             />
+            {ZCODE_UPDATE_PROVIDER !== "github" ? (
+              <SettingsRow
+                searchId="settings.receivePreviewUpdates"
+                label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
+                description={intl.formatMessage({
+                  id: "settings.receivePreviewUpdatesDescription",
+                })}
+                control={
+                  <Switch
+                    aria-label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
+                    checked={receivePreviewUpdates}
+                    onCheckedChange={(checked) => {
+                      void onReceivePreviewUpdatesChange(checked);
+                    }}
+                  />
+                }
+              />
+            ) : null}
             <SettingsRow
               searchId="settings.autoDownloadAndInstallUpdates"
               label={intl.formatMessage({

@@ -1335,8 +1335,12 @@ export interface IPlatformService {
 
   /** 读取桌面端自动更新偏好；非桌面端可返回默认值 */
   getAutoUpdatePreferences?(): Promise<{
+    autoCheckForUpdates: boolean;
     autoDownloadAndInstallUpdates: boolean;
   }>;
+
+  /** 枚举系统已安装的字体族名称（用于 Linux/Wayland 下 queryLocalFonts 不可用时的兜底） */
+  listSystemFonts?(): Promise<string[]>;
 
   /** 写入“以后自动下载并安装更新”偏好；非桌面端可 no-op */
   setAutoDownloadAndInstallUpdates?(enabled: boolean): Promise<void>;

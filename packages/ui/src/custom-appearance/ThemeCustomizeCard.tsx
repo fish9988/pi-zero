@@ -289,10 +289,15 @@ function PresetPreviewCard({
 export function ThemeCustomizeCard({
   resolvedMode,
   onPresetApplied,
+  onApplyRecommendedCodeThemes,
 }: {
   resolvedMode: CustomBaseMode;
   setTheme?: (theme: Theme) => void;
   onPresetApplied?: (presetId: string) => void;
+  onApplyRecommendedCodeThemes?: (themes: {
+    light: NonNullable<AppearancePreset["recommendedCodeThemes"]>["light"];
+    dark: NonNullable<AppearancePreset["recommendedCodeThemes"]>["dark"];
+  }) => void;
 }) {
   const activePresetId = useCustomAppearanceStore((state) => state.config.activePresetId);
   const applyPreset = useCustomAppearanceStore((state) => state.applyPreset);
@@ -304,16 +309,19 @@ export function ThemeCustomizeCard({
     (preset) => !FLAGSHIP_PRESET_IDS.has(preset.id),
   );
 
-  const handleSelectPreset = (presetId: string) => {
-    applyPreset(presetId);
-    onPresetApplied?.(presetId);
+  const handleSelectPreset = (preset: AppearancePreset) => {
+    applyPreset(preset.id);
+    if (preset.recommendedCodeThemes && onApplyRecommendedCodeThemes) {
+      onApplyRecommendedCodeThemes(preset.recommendedCodeThemes);
+    }
+    onPresetApplied?.(preset.id);
   };
 
   return (
     <section className="min-w-0 space-y-4">
       <AppearanceSectionHeader
         title="主题与设计语言"
-        description="即时预览当前明暗模式下的工作台质感，所有设计语言均原生适配浅色与深色双模式。"
+        description="点击预设将同步更新界面色彩与推荐代码高亮主题，所有预设均适配浅色与深色双模式。"
         action={
           activePresetId === "custom" ? (
             <span className="rounded-md bg-accent px-2 py-0.5 text-ui-xs font-medium text-foreground">
@@ -335,7 +343,7 @@ export function ThemeCustomizeCard({
                 preset={preset}
                 active={activePresetId === preset.id}
                 resolvedMode={resolvedMode}
-                onSelect={() => handleSelectPreset(preset.id)}
+                onSelect={() => handleSelectPreset(preset)}
               />
             ))}
           </div>
@@ -352,7 +360,7 @@ export function ThemeCustomizeCard({
                 preset={preset}
                 active={activePresetId === preset.id}
                 resolvedMode={resolvedMode}
-                onSelect={() => handleSelectPreset(preset.id)}
+                onSelect={() => handleSelectPreset(preset)}
               />
             ))}
           </div>

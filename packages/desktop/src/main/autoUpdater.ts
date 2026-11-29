@@ -46,6 +46,8 @@ let pendingPostUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let deliveredPostUpdateReleaseNotesWebContentsId: number | null = null;
 let autoUpdatePollTimer: NodeJS.Timeout | null = null;
 let autoUpdatePollIntervalMs: number | null = null;
+let autoCheckForUpdatesEnabled = true;
+let triggerBackgroundUpdateCheck: ((reason: string) => void) | null = null;
 let checkForUpdatesInFlight = false;
 let autoUpdateCheckGeneration = 0;
 let activeAutoUpdateCheckId: number | null = null;
@@ -1572,6 +1574,40 @@ export function getAutoUpdaterState(): UpdateStatePayload {
   return menuState;
 }
 
+async function resolveAutoCheckForUpdatesEnabled(
+  settingService: SettingServiceLike | undefined,
+): Promise<boolean> {
+  if (!settingService) {
+    return true;
+  }
+  try {
+    const settings = await settingService.get();
+    return settings.autoCheckForUpdates !== false;
+  } catch (error) {
+    logger.warn("[auto-update] read autoCheckForUpdates setting failed:", error);
+    return true;
+  }
+}
+
+export function setAutoCheckForUpdatesEnabled(
+  enabled: boolean,
+  reason = "settings autoCheckForUpdates changed",
+) {
+  autoCheckForUpdatesEnabled = enabled;
+  logger.info(`[auto-update] ${reason}: autoCheckForUpdates=${enabled}`);
+  ensureAutoUpdatePollInterval();
+  if (
+    enabled &&
+    canUseAutoUpdaterInCurrentRuntime() &&
+    !autoUpdaterDisabledForProductFlavor &&
+    quitAndInstallState === "idle" &&
+    menuState.kind === "idle" &&
+    !checkForUpdatesInFlight
+  ) {
+    triggerBackgroundUpdateCheck?.("auto-check-enabled");
+  }
+}
+
 export function refreshAutoUpdaterReleaseChannel(
   receivePreviewUpdates: boolean,
   reason = "settings receivePreviewUpdates changed",
@@ -1713,6 +1749,8 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     clearInterval(autoUpdatePollTimer);
     autoUpdatePollTimer = null;
   }
+  triggerBackgroundUpdateCheck = null;
+  autoCheckForUpdatesEnabled = await resolveAutoCheckForUpdatesEnabled(options.settingService);
   checkForUpdatesInFlight = false;
   activeAutoUpdateCheckId = null;
   activeAutoUpdateCheckChannel = null;
@@ -1780,6 +1818,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
         ensureAutoUpdatePollInterval();
       });
   };
+  triggerBackgroundUpdateCheck = triggerCheckForUpdates;
   recheckAfterDownload = (recheckReason: string) => {
     // 下载失败需要等当前检查收口。完成和取消的结果已经被这次检查覆盖，不再排队。
     if (checkForUpdatesInFlight) {
@@ -2001,12 +2040,16 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     await skipAvailableUpdateVersion(validatedVersion, options.settingService);
   });
 
-  triggerCheckForUpdates("startup");
+  if (autoCheckForUpdatesEnabled) {
+    triggerCheckForUpdates("startup");
+  } else {
+    logger.info("[auto-update] startup auto check skipped (autoCheckForUpdates=false)");
+  }
   ensureAutoUpdatePollInterval();
 }
 
 function ensureAutoUpdatePollInterval() {
-  if (menuState.kind === "download-progress") {
+  if (!autoCheckForUpdatesEnabled || menuState.kind === "download-progress") {
     if (autoUpdatePollTimer) {
       clearInterval(autoUpdatePollTimer);
       autoUpdatePollTimer = null;

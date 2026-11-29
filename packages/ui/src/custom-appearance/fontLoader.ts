@@ -134,15 +134,42 @@ function buildFallbackEntries(): LocalFontEntry[] {
   return entries;
 }
 
-export async function querySystemLocalFonts(): Promise<{
+export async function querySystemLocalFonts(
+  fallbackListSystemFonts?: () => Promise<string[]>,
+): Promise<{
   status: LocalFontLoadStatus;
   fonts: LocalFontEntry[];
 }> {
+  const trySystemFallback = async (
+    fallbackStatus: LocalFontLoadStatus,
+  ): Promise<{
+    status: LocalFontLoadStatus;
+    fonts: LocalFontEntry[];
+  }> => {
+    if (fallbackListSystemFonts) {
+      try {
+        const names = await fallbackListSystemFonts();
+        const unique = Array.from(
+          new Set(names.map((item) => item.trim()).filter((item) => item.length > 0)),
+        );
+        if (unique.length > 0) {
+          const entries = unique
+            .map((family) => classifyFont(family))
+            .sort((a, b) => a.family.localeCompare(b.family, "zh-Hans-CN"));
+          return { status: "ready", fonts: entries };
+        }
+      } catch {
+        // 忽略宿主字体枚举异常，回退到内置候选字体列表
+      }
+    }
+    return { status: fallbackStatus, fonts: buildFallbackEntries() };
+  };
+
   const win = window as Window & {
     queryLocalFonts?: () => Promise<LocalFontDataLike[]>;
   };
   if (typeof win.queryLocalFonts !== "function") {
-    return { status: "unsupported", fonts: buildFallbackEntries() };
+    return trySystemFallback("unsupported");
   }
 
   try {
@@ -162,7 +189,7 @@ export async function querySystemLocalFonts(): Promise<{
     }
 
     if (families.size === 0) {
-      return { status: "denied", fonts: buildFallbackEntries() };
+      return trySystemFallback("denied");
     }
 
     scannedFaceCache.clear();
@@ -181,7 +208,7 @@ export async function querySystemLocalFonts(): Promise<{
 
     return { status: "ready", fonts: entries };
   } catch {
-    return { status: "denied", fonts: buildFallbackEntries() };
+    return trySystemFallback("denied");
   }
 }
 

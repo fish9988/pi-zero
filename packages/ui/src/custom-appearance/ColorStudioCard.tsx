@@ -85,17 +85,20 @@ function normalizeHexInput(value: string): string {
 export function ColorStudioCard({
   editingMode,
   onEditingModeChange,
+  onPreviewModeSwitch,
   referencePresetId,
 }: {
   editingMode: CustomBaseMode;
   onEditingModeChange: (mode: CustomBaseMode) => void;
+  onPreviewModeSwitch?: (mode: CustomBaseMode) => void;
   referencePresetId: string;
 }) {
   const config = useCustomAppearanceStore((state) => state.config);
   const updateConfig = useCustomAppearanceStore((state) => state.updateConfig);
   const setColor = useCustomAppearanceStore((state) => state.setColor);
 
-  const [paletteExpanded, setPaletteExpanded] = useState(true);
+  // 默认收起 15 项精细调色面板，保持主题页清爽，需要微调时再展开
+  const [paletteExpanded, setPaletteExpanded] = useState(false);
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
 
   const activePalette = editingMode === "dark" ? config.darkColors : config.lightColors;
@@ -179,6 +182,7 @@ export function ColorStudioCard({
                       type="button"
                       onClick={() => {
                         onEditingModeChange("light");
+                        onPreviewModeSwitch?.("light");
                         setPaletteExpanded(true);
                       }}
                       className={cn(
@@ -195,6 +199,7 @@ export function ColorStudioCard({
                       type="button"
                       onClick={() => {
                         onEditingModeChange("dark");
+                        onPreviewModeSwitch?.("dark");
                         setPaletteExpanded(true);
                       }}
                       className={cn(
@@ -242,10 +247,10 @@ export function ColorStudioCard({
             </div>
           </div>
 
-          {/* 3 Semantic Color Sub-Groups */}
+          {/* 4 Semantic Color Sub-Groups in balanced 2x2 grid */}
           {config.enableCustomColors && paletteExpanded ? (
             <div className="border-t border-border bg-surface/40 p-4">
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {COLOR_GROUPS.map((group) => (
                   <div
                     key={group.id}

@@ -122,6 +122,10 @@ export function normalizeCustomAppearanceConfig(raw: unknown): CustomAppearanceC
     },
     fonts: {
       enabled: readBoolean(rawFonts.enabled, def.fonts.enabled),
+      activePairingPresetId: readString(
+        rawFonts.activePairingPresetId,
+        def.fonts.activePairingPresetId ?? "",
+      ),
       ui: {
         westernFamily: readString(rawUiFont.westernFamily, def.fonts.ui.westernFamily),
         cjkFamily: readString(rawUiFont.cjkFamily, def.fonts.ui.cjkFamily),

@@ -932,6 +932,8 @@ contextBridge.exposeInMainWorld("zcode", {
   openUpdateStatusWindow: () => ipcRenderer.invoke(PlatformChannels.OpenUpdateStatusWindow),
   /** 读取自动更新偏好 */
   getAutoUpdatePreferences: () => ipcRenderer.invoke(PlatformChannels.GetAutoUpdatePreferences),
+  /** 枚举系统已安装的字体族名称（Linux fc-list 兜底） */
+  listSystemFonts: (): Promise<string[]> => ipcRenderer.invoke(PlatformChannels.ListSystemFonts),
   /** 写入“自动下载并安装更新”偏好 */
   setAutoDownloadAndInstallUpdates: (enabled: boolean) =>
     ipcRenderer.invoke(PlatformChannels.SetAutoDownloadAndInstallUpdates, enabled),

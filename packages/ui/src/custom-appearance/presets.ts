@@ -96,6 +96,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "还原 Pi Zero 原生配色与控件质感，只保留字体和宽度等自由调节。",
     designLanguage: "default",
     recommendedMode: "dark",
+    recommendedCodeThemes: { light: "github-light", dark: "github-dark" },
     patch: {
       enableCustomColors: false,
       lightColors: { ...DEFAULT_LIGHT_COLORS },
@@ -109,6 +110,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "复刻 dsh-claude-style 配色：纯白/暖炭画布、陶烬橙强调与实体微投影输入卡片。",
     designLanguage: "claude",
     recommendedMode: "light",
+    recommendedCodeThemes: { light: "vitesse-light", dark: "vitesse-dark" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -154,6 +156,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "柔和薰衣草色调分层、大圆角药丸控件与清朗表达力对比，浅深色双模式均通透。",
     designLanguage: "m3",
     recommendedMode: "light",
+    recommendedCodeThemes: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -199,6 +202,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "云母浅灰层叠表面、1px 细腻描边与经典微软蓝强调，干练有序的桌面工作台感。",
     designLanguage: "fluent",
     recommendedMode: "light",
+    recommendedCodeThemes: { light: "github-light", dark: "github-dark" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -244,6 +248,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "通透冰晶浅色与深邃曜石底色，搭配半透明玻璃浮层微光边框和标志性天蓝高亮。",
     designLanguage: "liquid-glass",
     recommendedMode: "dark",
+    recommendedCodeThemes: { light: "min-light", dark: "min-dark" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -289,6 +294,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "提取自 dsh-claude-style 的 DeepSeek 色阶：微蓝素纸、柔蓝气泡与澄净蓝强调。",
     designLanguage: "default",
     recommendedMode: "light",
+    recommendedCodeThemes: { light: "github-light", dark: "github-dark" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -334,6 +340,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "鼠尾草淡绿与松炭深绿双模式，低对比度柔光表面，长时间阅读写代码眼睛不易累。",
     designLanguage: "m3",
     recommendedMode: "light",
+    recommendedCodeThemes: { light: "vitesse-light", dark: "vitesse-dark" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -379,6 +386,7 @@ export const BUILTIN_APPEARANCE_PRESETS: AppearancePreset[] = [
     description: "去掉刺眼纯白与死黑，采用温润燕麦纸和暖炭黑底色搭配柔亮天青，耐看舒服。",
     designLanguage: "default",
     recommendedMode: "dark",
+    recommendedCodeThemes: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
     patch: {
       enableCustomColors: true,
       lightColors: {
@@ -430,6 +438,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
       cjkCandidates: [
         "Sarasa UI SC",
         "Sarasa Gothic SC",
+        "Noto Sans CJK SC",
         "HarmonyOS Sans SC",
         "Microsoft YaHei UI",
       ],
@@ -440,6 +449,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
       cjkCandidates: [
         "Sarasa UI SC",
         "Sarasa Gothic SC",
+        "Noto Sans CJK SC",
         "HarmonyOS Sans SC",
         "Microsoft YaHei UI",
       ],
@@ -466,7 +476,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
     },
     chat: {
       westernCandidates: ["Anthropic Serif", "Georgia", "Cambria", "Times New Roman"],
-      cjkCandidates: ["Noto Serif SC", "Source Han Serif SC", "Songti SC"],
+      cjkCandidates: ["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC"],
       weight: 400,
       strongWeight: 600,
       fontSizePx: 15,
@@ -474,7 +484,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
     },
     mono: {
       westernCandidates: ["Anthropic Mono", "Cascadia Mono", "JetBrains Mono"],
-      cjkCandidates: ["Sarasa Term SC", "Sarasa UI SC", "Microsoft YaHei UI"],
+      cjkCandidates: ["Sarasa Term SC", "Sarasa UI SC", "Noto Sans CJK SC", "Microsoft YaHei UI"],
       weight: 400,
     },
   },
@@ -487,6 +497,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
       westernCandidates: ["Segoe UI", "Inter"],
       cjkCandidates: [
         "HarmonyOS Sans SC",
+        "Noto Sans CJK SC",
         "Noto Sans SC",
         "Source Han Sans SC",
         "Microsoft YaHei UI",
@@ -497,6 +508,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
       westernCandidates: ["Segoe UI", "Inter"],
       cjkCandidates: [
         "HarmonyOS Sans SC",
+        "Noto Sans CJK SC",
         "Noto Sans SC",
         "Source Han Sans SC",
         "Microsoft YaHei UI",
@@ -508,7 +520,7 @@ export const BUILTIN_FONT_PAIRING_PRESETS: FontPairingPreset[] = [
     },
     mono: {
       westernCandidates: ["Cascadia Mono", "JetBrains Mono", "Consolas"],
-      cjkCandidates: ["HarmonyOS Sans SC", "Microsoft YaHei UI"],
+      cjkCandidates: ["HarmonyOS Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI"],
       weight: 400,
     },
   },

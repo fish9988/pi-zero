@@ -1,5 +1,7 @@
 import { decorateRequestSecurityLogArgs } from "./request-security-edition/index.js";
 /* eslint-disable max-lines -- 桌面平台 IPC 集中装配，拆散会让权限边界更难审计；行数随平台能力增长。 */
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import { readZCodeStdioTapDevState } from "@zcode/services/node";
 import {
@@ -99,6 +101,7 @@ export function registerPlatformIpcHandlers(options: {
     runningAgentSessionCount: number;
   };
   getAutoUpdatePreferences: () => Promise<{
+    autoCheckForUpdates: boolean;
     autoDownloadAndInstallUpdates: boolean;
   }>;
   setAutoDownloadAndInstallUpdates: (enabled: boolean) => Promise<void>;
@@ -413,6 +416,30 @@ export function registerPlatformIpcHandlers(options: {
   ipcMain.handle(PlatformChannels.GetAutoUpdatePreferences, () =>
     options.getAutoUpdatePreferences(),
   );
+  ipcMain.handle(PlatformChannels.ListSystemFonts, async () => {
+    if (process.platform !== "linux") {
+      return [];
+    }
+    try {
+      const execFileAsync = promisify(execFile);
+      const { stdout } = await execFileAsync("fc-list", [":", "family"], {
+        timeout: 5_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      const families = new Set<string>();
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        for (const token of rawLine.split(",")) {
+          const name = token.trim();
+          if (name && !name.startsWith(".")) {
+            families.add(name);
+          }
+        }
+      }
+      return Array.from(families).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+    } catch {
+      return [];
+    }
+  });
   ipcMain.handle(
     PlatformChannels.SetAutoDownloadAndInstallUpdates,
     async (_event, enabled: unknown) => {

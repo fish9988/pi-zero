@@ -1,5 +1,8 @@
+import type { BundledTheme } from "shiki";
+
 export type CustomBaseMode = "light" | "dark";
 export type ThemeDesignLanguage = "default" | "claude" | "m3" | "fluent" | "liquid-glass";
+export type AppearanceTabId = "theme" | "typography" | "reading-code" | "advanced";
 
 export interface CustomThemeColorOverrides {
   background: string;
@@ -38,6 +41,8 @@ export interface FontPairConfig {
 
 export interface CustomFontsConfig {
   enabled: boolean;
+  /** 最近一次应用的字体搭配预设 ID；手动调整字体后清空 */
+  activePairingPresetId?: string;
   ui: FontPairConfig;
   chat: FontPairConfig & {
     strongWeight: ChatStrongWeight;
@@ -107,6 +112,10 @@ export interface AppearancePreset {
   description: string;
   designLanguage: ThemeDesignLanguage;
   recommendedMode: CustomBaseMode;
+  recommendedCodeThemes?: {
+    light: BundledTheme;
+    dark: BundledTheme;
+  };
   patch: {
     enableCustomColors: boolean;
     lightColors?: Partial<CustomThemeColorOverrides>;

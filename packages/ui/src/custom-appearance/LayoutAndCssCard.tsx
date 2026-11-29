@@ -1,9 +1,19 @@
 import { useState } from "react";
+import type { BundledTheme } from "shiki";
 import { ChevronDown, ChevronUp, Code2, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { Card, CardContent } from "@/components/ui/card.js";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select.js";
 import { Switch } from "@/components/ui/switch.js";
+import { CODE_PREVIEW_THEME_OPTIONS } from "@/lib/codePreviewPreferences.js";
+import type { CodePreviewSettings } from "@/store/index.js";
 import {
   AppearanceSectionHeader,
   AppearanceSettingRow,
@@ -315,6 +325,108 @@ export function CustomCssSection() {
               </div>
             </div>
           ) : null}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+export function CodeDisplaySection({
+  codePreviewSettings,
+  setCodePreviewSettings,
+}: {
+  codePreviewSettings: CodePreviewSettings;
+  setCodePreviewSettings: (settings: Partial<CodePreviewSettings>) => void;
+}) {
+  return (
+    <section className="min-w-0 space-y-3">
+      <AppearanceSectionHeader
+        title="代码高亮与显示"
+        description="分别设置浅色与深色模式下的语法高亮主题，以及代码块行号与自动折行行为。"
+      />
+      <Card className="overflow-hidden rounded-xl border border-border bg-card py-0 shadow-none">
+        <CardContent className="space-y-0 px-0">
+          <div data-settings-search-id="settings.lightTheme">
+            <AppearanceSettingRow
+              label="浅色代码主题"
+              description="浅色模式下代码块与 Diff 预览使用的语法高亮配色。"
+              control={
+                <Select
+                  value={codePreviewSettings.lightTheme}
+                  onValueChange={(value) =>
+                    setCodePreviewSettings({ lightTheme: value as BundledTheme })
+                  }
+                >
+                  <SelectTrigger size="default" className="w-52 min-w-0 justify-between">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CODE_PREVIEW_THEME_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+          </div>
+
+          <div data-settings-search-id="settings.darkTheme">
+            <AppearanceSettingRow
+              label="深色代码主题"
+              description="深色模式下代码块与 Diff 预览使用的语法高亮配色。"
+              control={
+                <Select
+                  value={codePreviewSettings.darkTheme}
+                  onValueChange={(value) =>
+                    setCodePreviewSettings({ darkTheme: value as BundledTheme })
+                  }
+                >
+                  <SelectTrigger size="default" className="w-52 min-w-0 justify-between">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CODE_PREVIEW_THEME_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+          </div>
+
+          <div data-settings-search-id="settings.showLineNumbers">
+            <AppearanceSettingRow
+              label="显示代码行号"
+              description="在对话代码块和文件代码预览左侧显示行号。"
+              control={
+                <Switch
+                  aria-label="显示代码行号"
+                  checked={codePreviewSettings.showLineNumbers}
+                  onCheckedChange={(checked) =>
+                    setCodePreviewSettings({ showLineNumbers: checked })
+                  }
+                />
+              }
+            />
+          </div>
+
+          <div data-settings-search-id="settings.wrapLongLines">
+            <AppearanceSettingRow
+              label="长代码行自动折行"
+              description="超出代码框宽度时自动换行，关闭后保留横向滚动条。"
+              control={
+                <Switch
+                  aria-label="长代码行自动折行"
+                  checked={codePreviewSettings.wrapLongLines}
+                  onCheckedChange={(checked) => setCodePreviewSettings({ wrapLongLines: checked })}
+                />
+              }
+            />
+          </div>
         </CardContent>
       </Card>
     </section>
