@@ -4,12 +4,29 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
+import type { ModelSelection } from "@zcode/shared";
+import type {
+  CommandAck,
+  CommandPayloadMap,
+  UserInputRow,
+} from "@zcode/shared/zcode-protocol-v4";
+import { createServiceLogger } from "#src/logger/serviceLogger.js";
 import { computePiJsonlRewindBeforeUserOrdinal } from "#src/pi-runtime/domain/piJsonlBranchParser.js";
 import {
   hydratePiJsonlSession,
   type HydratedPiSessionResult,
 } from "#src/pi-runtime/domain/piJsonlHydrator.js";
+import {
+  createCommandAck,
+  isSessionRunningPhase,
+} from "#src/pi-runtime/domain/piSnapshotFactory.js";
+import { formatRedactedPiError } from "#src/pi-runtime/adapters/piDiscover.js";
+import { normalizePiExecutionMode } from "#src/pi-runtime/adapters/piModelSync.js";
 import type { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
+import type { PiEventProjector } from "#src/pi-runtime/domain/piEventProjector.js";
+import type { PiRpcClient } from "#src/pi-runtime/adapters/piRpcClient.js";
+
+const logger = createServiceLogger("pi-session-rewind");
 
 /** 按 userOrdinal 就地原子截断 Pi `.jsonl` 并重新水合（保留 `.rewound-*.bak` 备份）。 */
 export async function rewindPiSessionFileBeforeOrdinal(input: {
@@ -37,5 +54,110 @@ export async function rewindPiSessionFileBeforeOrdinal(input: {
     catalogModels: snap.models,
     defaultModel: snap.defaultModel,
     defaultThinkingLevel: snap.defaultThinkingLevel,
+  });
+}
+
+export interface PiEditUserQueryHost {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly catalog: PiModelCatalog;
+  readonly projector: PiEventProjector;
+  getLiveClient(): PiRpcClient | null;
+  getSessionFilePath(): string | undefined;
+  closeClientAndWait(): Promise<void>;
+  reloadFromHydratedDisk(filePath: string, hydrated: HydratedPiSessionResult): void;
+  rewindInMemoryBeforeRow(rowId: number, logEpoch: string): void;
+  applyModeSwitch(mode: string): Promise<void>;
+  startFreshTurn(
+    input: {
+      commandId: string;
+      clientId: string;
+      text: string;
+      attachments?: UserInputRow["attachments"] | undefined;
+      conversationQuotes?: UserInputRow["conversationQuotes"] | undefined;
+      modelSelection?: ModelSelection | undefined;
+      inputOrigin?: "desktop" | "mobile" | undefined;
+    },
+    options?: { readonly nonBlocking?: boolean | undefined },
+  ): Promise<CommandAck>;
+}
+
+/** 执行 `editUserQuery`：停进程 -> 优先磁盘截断重水合（失败回退内存回退） -> 重放新提问。 */
+export async function executePiEditUserQuery(
+  host: PiEditUserQueryHost,
+  commandId: string,
+  clientId: string,
+  payload: CommandPayloadMap["editUserQuery"],
+  inputOrigin?: "desktop" | "mobile" | undefined,
+): Promise<CommandAck> {
+  const targetInfo = host.projector.findUserRowInfo(payload.target.rowId);
+  if (!targetInfo) {
+    return createCommandAck({
+      commandId,
+      status: "rejected",
+      revisionAtDecision: host.projector.getRevision(),
+      reasonCode: "proto.targetRowNotFound",
+      message: "Target user message not found for edit",
+    });
+  }
+
+  const liveClient = host.getLiveClient();
+  if (isSessionRunningPhase(host.projector.getSnapshot().control.phase) && liveClient) {
+    await liveClient.clearQueue().catch(() => {});
+    await liveClient.abort().catch(() => {});
+  }
+  await host.closeClientAndWait();
+
+  let rewoundFromDisk = false;
+  const sessionFile = host.getSessionFilePath();
+  if (sessionFile) {
+    try {
+      const hydrated = await rewindPiSessionFileBeforeOrdinal({
+        filePath: sessionFile,
+        sessionId: host.sessionId,
+        cwd: host.cwd,
+        userOrdinal: targetInfo.userOrdinal,
+        catalog: host.catalog,
+      });
+      if (hydrated) {
+        host.reloadFromHydratedDisk(sessionFile, hydrated);
+        rewoundFromDisk = true;
+      }
+    } catch (error) {
+      logger.warn(undefined, `Pi editUserQuery 磁盘回退失败: ${formatRedactedPiError(error)}`);
+    }
+  }
+  if (!rewoundFromDisk) {
+    host.rewindInMemoryBeforeRow(payload.target.rowId, `pi-${randomUUID()}`);
+  }
+  const effectiveMode =
+    payload.planEnabled === true
+      ? "plan"
+      : payload.mode
+        ? normalizePiExecutionMode(payload.mode)
+        : undefined;
+  if (effectiveMode) await host.applyModeSwitch(effectiveMode);
+  const startAck = await host.startFreshTurn(
+    {
+      commandId,
+      clientId,
+      text: payload.newText,
+      attachments:
+        payload.attachments !== undefined ? payload.attachments : targetInfo.row.attachments,
+      conversationQuotes:
+        payload.conversationQuotes !== undefined
+          ? payload.conversationQuotes
+          : targetInfo.row.conversationQuotes,
+      modelSelection: payload.modelSelection ?? targetInfo.row.modelSelection,
+      inputOrigin,
+    },
+    { nonBlocking: true },
+  );
+  if (startAck.status !== "accepted") return startAck;
+  return createCommandAck({
+    commandId,
+    status: "accepted",
+    revisionAtDecision: host.projector.getRevision(),
+    result: { type: "editUserQuery", disposition: "rewind", sessionId: host.sessionId },
   });
 }

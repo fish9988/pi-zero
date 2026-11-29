@@ -1,5 +1,12 @@
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
+/**
+ * Pi Zero 纯本地桌面端已移除 OpenTelemetry OTLP 导出依赖（`@opentelemetry/*`）。
+ * 保留既有工具函数签名（端点/header 解析），导出器始终返回 `undefined` 以确保零外网遥测。
+ */
+
+export interface DisabledSpanExporter {
+  export(spans: readonly unknown[], resultCallback: (result: { code: number }) => void): void;
+  shutdown(): Promise<void>;
+}
 
 type EnvRecord = Record<string, string | undefined>;
 
@@ -28,16 +35,10 @@ export function parseRendererActionTraceHeaders(
   return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
-export function createRendererActionTraceExporter(env: EnvRecord): SpanExporter | undefined {
-  const endpoint = resolveRendererActionTraceEndpoint(env);
-  if (!endpoint) return undefined;
-  return new OTLPTraceExporter({
-    url: endpoint,
-    headers: parseRendererActionTraceHeaders(
-      env.OTEL_EXPORTER_OTLP_TRACES_HEADERS ?? env.OTEL_EXPORTER_OTLP_HEADERS,
-    ),
-    timeoutMillis: 3_000,
-  });
+export function createRendererActionTraceExporter(
+  _env: EnvRecord,
+): DisabledSpanExporter | undefined {
+  return undefined;
 }
 
 export function validHttpUrl(value: string | undefined): string | undefined {

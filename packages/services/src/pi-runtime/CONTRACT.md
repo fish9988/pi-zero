@@ -9,8 +9,8 @@
 
 ## 层划分
 
-- `domain/`：纯 TypeScript 的 Pi v1.5.2 RPC 协议类型、模型思考档位能力计算、V4 快照/ACK/队列工厂与流式事件投影器（`PiEventProjector`）；严格禁止任何 Node IO、网络或计时器依赖。
-- `adapters/`：跨平台 `pi` CLI 发现、Windows `.cmd` shim 直连 `node <cli.js>` 解析、Windows Job Object / 进程树回收、`PiRpcClient`、模型目录缓存与 `IModelSelectionService` 包装、单会话控制器（`PiSessionController`）与 `IZCodeAgentService` 适配器（`createPiAgentService`）。
+- `domain/`：纯 TypeScript 的 Pi v1.5.2 RPC 协议类型、模型思考档位能力计算、V4 快照/ACK/队列工厂、空闲子进程休眠策略（`selectIdleProcessesToEvict`）与流式事件投影器（`PiEventProjector`）；严格禁止任何 Node IO、网络或计时器依赖。
+- `adapters/`：跨平台 `pi` CLI 发现、Windows `.cmd` shim 直连 `node <cli.js>` 解析、Windows Job Object / 进程树回收、`PiRpcClient`、模型目录缓存与 `IModelSelectionService` 包装、空闲进程巡检调度器（`PiIdleProcessReaper`）、单会话控制器（`PiSessionController`）与 `IZCodeAgentService` 适配器（`createPiAgentService`）。
 
 ## 不变量
 
@@ -24,3 +24,4 @@
    - `agent_end` 携带 `willRetry === true` 时不翻转为空闲，以 `agent_settled` 为准；
    - `stop` 一律先 `clear_queue` 再 `abort`，并将队列置为 `autoDrain = false, pauseReason = "stopped"`。
 6. **测试目录隔离**：非打包环境支持 `ZCODE_TEST_PI`（兼容 `STUDIO_TEST_PI`）覆盖；绝不在模块内向用户真实 `~/.pi/agent/` 静默写入测试数据。
+7. **空闲子进程无损休眠**：`PiWorkspaceHub` 通过 `PiIdleProcessReaper` 统一执行空闲超时（TTL）与并发保活上限（LRU）回收；处于运行态、启动中、等待阻塞型扩展 UI 交互、队列待消费或尚未落盘 `piSessionFile` 的非空会话绝不休眠；休眠只关闭子进程并保留会话历史与订阅，下次发送指令自动按原 `sessionFile` 无感热恢复。

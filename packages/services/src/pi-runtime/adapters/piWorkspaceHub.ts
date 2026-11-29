@@ -16,7 +16,14 @@ import type {
   ZCodeAgentRuntimeLifecycleEvent,
   ZCodeAgentWorkspaceTarget,
 } from "#src/zcode-agent/zcodeAgent.js";
-import type { PiDiscoveredSessionRecord } from "#src/pi-runtime/contract.js";
+import type {
+  PiDiscoveredSessionRecord,
+  PiIdleProcessPolicyOptions,
+} from "#src/pi-runtime/contract.js";
+import {
+  createPiWorkspaceIdleReaper,
+  type PiIdleProcessReaper,
+} from "#src/pi-runtime/adapters/piIdleProcessReaper.js";
 import type { HydratedPiSessionResult } from "#src/pi-runtime/domain/piJsonlHydrator.js";
 import { buildWorkspaceConfigStateFromPiModels } from "#src/pi-runtime/domain/piModelCapability.js";
 import {
@@ -39,6 +46,7 @@ import type { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js"
 import type { PiRpcClient } from "#src/pi-runtime/adapters/piRpcClient.js";
 import { PiSessionController } from "#src/pi-runtime/adapters/piSessionController.js";
 import {
+  buildAllDiscoveredPiSessions,
   buildLegacyReadOnlyArchivePayload,
   buildReconciledSessionsResult,
   createPiWorkspaceBucket,
@@ -49,10 +57,7 @@ import {
   reloadRewoundPiSessionFromDisk,
   type PiWorkspaceBucket,
 } from "#src/pi-runtime/adapters/piSessionHydration.js";
-import {
-  PiSessionIndexScanner,
-  normalizeWorkspacePathKey,
-} from "#src/pi-runtime/adapters/piSessionIndexScanner.js";
+import { PiSessionIndexScanner } from "#src/pi-runtime/adapters/piSessionIndexScanner.js";
 
 const TASK_INDEX_SUBSCRIBER_SCOPE = "task-index";
 const LIVE_SESSION_REGISTRY_DEBOUNCE_MS = 120;
@@ -77,6 +82,7 @@ export class PiWorkspaceHub {
   private readonly onRuntimeLifecycle:
     | ((event: ZCodeAgentRuntimeLifecycleEvent) => void)
     | undefined;
+  private readonly idleReaper: PiIdleProcessReaper;
   private subscriptionSeq = 0;
 
   constructor(options: {
@@ -85,6 +91,7 @@ export class PiWorkspaceHub {
     platform?: NodeJS.Platform | undefined;
     managedRuntimeDir?: string | undefined;
     isBuiltinAskQuestionEnabled?: (() => Promise<boolean> | boolean) | undefined;
+    idleProcessPolicy?: PiIdleProcessPolicyOptions | undefined;
     onRuntimeLifecycle?: ((event: ZCodeAgentRuntimeLifecycleEvent) => void) | undefined;
   }) {
     this.catalog = options.catalog;
@@ -96,6 +103,11 @@ export class PiWorkspaceHub {
     this.scanner = new PiSessionIndexScanner({
       env: options.env,
       platform: options.platform,
+    });
+    this.idleReaper = createPiWorkspaceIdleReaper({
+      workspaces: this.workspaces,
+      policy: options.idleProcessPolicy,
+      env: options.env,
     });
   }
 
@@ -182,14 +194,12 @@ export class PiWorkspaceHub {
               this.createSessionController(bucket, {
                 sessionId: payload.childSessionId,
                 parentSessionId: payload.parentSessionId,
-                readOnlyArchive: {
-                  snapshot: payload.snapshot,
-                  rows: payload.rows,
-                },
+                readOnlyArchive: { snapshot: payload.snapshot, rows: payload.rows },
               });
             }
           }
         },
+        onProcessActivityChanged: () => this.idleReaper.notifyProcessActivityChanged(),
       },
     });
     if (!bucket.disposed) {
@@ -536,61 +546,12 @@ export class PiWorkspaceHub {
   }
 
   async listAllPiSessions(): Promise<PiDiscoveredSessionRecord[]> {
-    const deletedIds = new Set<string>();
-    for (const bucket of this.workspaces.values()) {
-      for (const deletedId of bucket.deletedSessionIds) deletedIds.add(deletedId);
-    }
-
     const diskRecords = await this.scanner.scanAll("");
-    const bySessionId = new Map<string, PiDiscoveredSessionRecord>();
-    for (const record of diskRecords) {
-      if (deletedIds.has(record.sessionId)) continue;
-      bySessionId.set(record.sessionId, {
-        sessionId: record.sessionId,
-        cwd: record.cwd,
-        normalizedCwd: record.normalizedCwd,
-        file: record.file,
-        title: record.summary.title,
-        titleSource: record.summary.titleSource === "custom" ? "custom" : "default",
-        createdAt: record.summary.createdAt,
-        lastActivityAt: record.summary.lastActivityAt,
-        ...(record.summary.lastOutcome ? { lastOutcome: record.summary.lastOutcome } : {}),
-        ...(record.summary.parentSessionId
-          ? { parentSessionId: record.summary.parentSessionId }
-          : {}),
-        live: false,
-      });
-    }
-
-    for (const bucket of this.workspaces.values()) {
-      if (bucket.disposed) continue;
-      for (const [sessionId, controller] of bucket.sessions) {
-        if (deletedIds.has(sessionId) || controller.readOnly || !controller.isPublishedToIndex()) {
-          continue;
-        }
-        const summary = controller.getSummary();
-        const cwd = controller.cwd || bucket.workspacePath;
-        const normalizedCwd = normalizeWorkspacePathKey(cwd, this.platform);
-        if (!normalizedCwd) continue;
-        const existing = bySessionId.get(sessionId);
-        const file = controller.getSessionFilePath() ?? existing?.file;
-        bySessionId.set(sessionId, {
-          sessionId,
-          cwd,
-          normalizedCwd,
-          ...(file ? { file } : {}),
-          title: summary.title || existing?.title || "",
-          titleSource: summary.titleSource === "custom" ? "custom" : "default",
-          createdAt: summary.createdAt,
-          lastActivityAt: Math.max(summary.lastActivityAt, existing?.lastActivityAt ?? 0),
-          ...(summary.lastOutcome ? { lastOutcome: summary.lastOutcome } : {}),
-          ...(summary.parentSessionId ? { parentSessionId: summary.parentSessionId } : {}),
-          live: true,
-        });
-      }
-    }
-
-    return [...bySessionId.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    return buildAllDiscoveredPiSessions({
+      diskRecords,
+      workspaces: this.workspaces,
+      platform: this.platform,
+    });
   }
 
   watchAllPiSessions(onChange: () => void): () => void {
@@ -694,7 +655,10 @@ export class PiWorkspaceHub {
     return true;
   }
 
+  sweepIdleProcesses = (nowMs?: number) => this.idleReaper.sweepNow(nowMs);
+
   async disposeAllAndWait(): Promise<void> {
+    this.idleReaper.dispose();
     this.sessionRegistryListeners.clear();
     const allBuckets = [...this.workspaces.values()];
     this.workspaces.clear();

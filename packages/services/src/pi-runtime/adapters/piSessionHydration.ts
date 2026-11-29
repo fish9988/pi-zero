@@ -29,9 +29,10 @@ import {
 import { readLegacyZCodeArchiveSession } from "#src/pi-runtime/adapters/legacySessionArchive.js";
 import type { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
 import type { PiSessionController } from "#src/pi-runtime/adapters/piSessionController.js";
-import type {
-  PiDiskSessionRecord,
-  PiSessionIndexScanner,
+import {
+  normalizeWorkspacePathKey,
+  type PiDiskSessionRecord,
+  type PiSessionIndexScanner,
 } from "#src/pi-runtime/adapters/piSessionIndexScanner.js";
 
 function areSessionSummariesEqual(a: SessionSummary, b: SessionSummary): boolean {
@@ -354,4 +355,65 @@ export async function disposePiWorkspaceBucket(
   bucket.sessionsIndexFrameEmitter.dispose();
   bucket.workspaceConfigFrameEmitter.dispose();
   bucket.sessionLifecycleEmitter.dispose();
+}
+
+export function buildAllDiscoveredPiSessions(input: {
+  readonly diskRecords: readonly import("#src/pi-runtime/adapters/piSessionIndexScanner.js").PiDiskSessionRecord[];
+  readonly workspaces: ReadonlyMap<string, PiWorkspaceBucket>;
+  readonly platform?: NodeJS.Platform | undefined;
+}): import("#src/pi-runtime/contract.js").PiDiscoveredSessionRecord[] {
+  const deletedIds = new Set<string>();
+  for (const bucket of input.workspaces.values()) {
+    for (const deletedId of bucket.deletedSessionIds) deletedIds.add(deletedId);
+  }
+  const bySessionId = new Map<
+    string,
+    import("#src/pi-runtime/contract.js").PiDiscoveredSessionRecord
+  >();
+  for (const record of input.diskRecords) {
+    if (deletedIds.has(record.sessionId)) continue;
+    bySessionId.set(record.sessionId, {
+      sessionId: record.sessionId,
+      cwd: record.cwd,
+      normalizedCwd: record.normalizedCwd,
+      file: record.file,
+      title: record.summary.title,
+      titleSource: record.summary.titleSource === "custom" ? "custom" : "default",
+      createdAt: record.summary.createdAt,
+      lastActivityAt: record.summary.lastActivityAt,
+      ...(record.summary.lastOutcome ? { lastOutcome: record.summary.lastOutcome } : {}),
+      ...(record.summary.parentSessionId
+        ? { parentSessionId: record.summary.parentSessionId }
+        : {}),
+      live: false,
+    });
+  }
+  for (const bucket of input.workspaces.values()) {
+    if (bucket.disposed) continue;
+    for (const [sessionId, controller] of bucket.sessions) {
+      if (deletedIds.has(sessionId) || controller.readOnly || !controller.isPublishedToIndex()) {
+        continue;
+      }
+      const summary = controller.getSummary();
+      const cwd = controller.cwd || bucket.workspacePath;
+      const normalizedCwd = normalizeWorkspacePathKey(cwd, input.platform);
+      if (!normalizedCwd) continue;
+      const existing = bySessionId.get(sessionId);
+      const file = controller.getSessionFilePath() ?? existing?.file;
+      bySessionId.set(sessionId, {
+        sessionId,
+        cwd,
+        normalizedCwd,
+        ...(file ? { file } : {}),
+        title: summary.title || existing?.title || "",
+        titleSource: summary.titleSource === "custom" ? "custom" : "default",
+        createdAt: summary.createdAt,
+        lastActivityAt: Math.max(summary.lastActivityAt, existing?.lastActivityAt ?? 0),
+        ...(summary.lastOutcome ? { lastOutcome: summary.lastOutcome } : {}),
+        ...(summary.parentSessionId ? { parentSessionId: summary.parentSessionId } : {}),
+        live: true,
+      });
+    }
+  }
+  return [...bySessionId.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }

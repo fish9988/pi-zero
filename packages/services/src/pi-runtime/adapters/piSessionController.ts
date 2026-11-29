@@ -14,13 +14,18 @@ import {
   type SessionSummary,
   type SubscribeAck,
   type UserInputRow,
-  type V4ConversationFileChangesResult,
   type V4ConversationRowsRangeResult,
 } from "@zcode/shared/zcode-protocol-v4";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
-import type { PiModelInfo, PiRpcEvent, PiRpcExitInfo } from "#src/pi-runtime/contract.js";
+import type {
+  PiIdleEvictionReason,
+  PiLiveProcessCandidate,
+  PiModelInfo,
+  PiRpcEvent,
+  PiRpcExitInfo,
+} from "#src/pi-runtime/contract.js";
 import type { HydratedPiSessionResult } from "#src/pi-runtime/domain/piJsonlHydrator.js";
-import { rewindPiSessionFileBeforeOrdinal } from "#src/pi-runtime/adapters/piSessionRewind.js";
+import { executePiEditUserQuery } from "#src/pi-runtime/adapters/piSessionRewind.js";
 import {
   PiEventProjector,
   type ProjectionCommit,
@@ -152,6 +157,25 @@ export class PiSessionController {
   getRevision = () => this.projector.getRevision();
   getSessionFilePath = () => this.piSessionFile;
   getLiveClient = () => (this.client?.alive ? this.client : null);
+  getLiveProcessCandidate(workspaceKey: string): PiLiveProcessCandidate | null {
+    if (this.disposed || !this.client?.alive) return null;
+    const snap = this.projector.getSnapshot();
+    const busy =
+      this.spawnPromise !== null ||
+      this.inFlightPromptDispatch !== null ||
+      isSessionRunningPhase(snap.control.phase) ||
+      snap.pendingInteractions.length > 0 ||
+      (snap.queue.items.length > 0 && snap.queue.autoDrain);
+    const canEvict = Boolean(this.piSessionFile) || this.projector.getAllRows().length === 0;
+    return { workspaceKey, sessionId: this.sessionId, lastActivityAt: this.lastActivityAt, busy, canEvict };
+  }
+  async hibernateIfIdle(reason: PiIdleEvictionReason): Promise<boolean> {
+    const candidate = this.getLiveProcessCandidate(this.workspaceId);
+    if (!candidate || candidate.busy || !candidate.canEvict) return false;
+    logger.debug(undefined, `Pi 会话进入休眠 session=${this.sessionId} reason=${reason}`);
+    await this.closeClientAndWait();
+    return true;
+  }
   findTurnForCommand = (commandId: string) => this.projector.findTurnForCommand(commandId);
   getTurnFileChanges = (target: { rowId: number; entityId: string }) =>
     this.projector.getTurnFileChanges(target);
@@ -378,84 +402,38 @@ export class PiSessionController {
     }
   }
 
-  private async handleEditUserQuery(
+  private handleEditUserQuery(
     commandId: string,
     clientId: string,
     payload: CommandPayloadMap["editUserQuery"],
     inputOrigin?: "desktop" | "mobile" | undefined,
   ): Promise<CommandAck> {
-    const targetInfo = this.projector.findUserRowInfo(payload.target.rowId);
-    if (!targetInfo) {
-      return createCommandAck({
-        commandId,
-        status: "rejected",
-        revisionAtDecision: this.projector.getRevision(),
-        reasonCode: "proto.targetRowNotFound",
-        message: "Target user message not found for edit",
-      });
-    }
-
-    // 先停止活跃 Pi 进程，防止其 session_shutdown 写回旧叶子造成断链。
-    if (isSessionRunningPhase(this.projector.getSnapshot().control.phase) && this.client?.alive) {
-      await this.client.clearQueue().catch(() => {});
-      await this.client.abort().catch(() => {});
-    }
-    await this.closeClientAndWait();
-    let rewoundFromDisk = false;
-    if (this.piSessionFile) {
-      try {
-        const hydrated = await rewindPiSessionFileBeforeOrdinal({
-          filePath: this.piSessionFile,
-          sessionId: this.sessionId,
-          cwd: this.cwd,
-          userOrdinal: targetInfo.userOrdinal,
-          catalog: this.catalog,
-        });
-        if (hydrated) {
-          this.reloadFromHydratedDisk(this.piSessionFile, hydrated);
-          rewoundFromDisk = true;
-        }
-      } catch (error) {
-        logger.warn(undefined, `Pi editUserQuery 磁盘回退失败: ${formatRedactedPiError(error)}`);
-      }
-    }
-    if (!rewoundFromDisk) {
-      this.deltaCoalescer.dispose();
-      this.projector.rewindInMemoryBeforeRow(payload.target.rowId, `pi-${randomUUID()}`);
-      for (const sub of this.subscriptions.values())
-        this.emitSnapshotToSubscription(sub, "recovery");
-      if (this.publishedToIndex) this.callbacks.onSessionPublishedOrUpdated(this.getSummary());
-    }
-    const effectiveMode =
-      payload.planEnabled === true
-        ? "plan"
-        : payload.mode
-          ? normalizePiExecutionMode(payload.mode)
-          : undefined;
-    if (effectiveMode) await this.applyModeSwitch(effectiveMode);
-    const startAck = await this.startFreshTurn(
+    return executePiEditUserQuery(
       {
-        commandId,
-        clientId,
-        text: payload.newText,
-        attachments:
-          payload.attachments !== undefined ? payload.attachments : targetInfo.row.attachments,
-        conversationQuotes:
-          payload.conversationQuotes !== undefined
-            ? payload.conversationQuotes
-            : targetInfo.row.conversationQuotes,
-        modelSelection: payload.modelSelection ?? targetInfo.row.modelSelection,
-        inputOrigin,
+        sessionId: this.sessionId,
+        cwd: this.cwd,
+        catalog: this.catalog,
+        projector: this.projector,
+        getLiveClient: () => this.getLiveClient(),
+        getSessionFilePath: () => this.piSessionFile,
+        closeClientAndWait: () => this.closeClientAndWait(),
+        reloadFromHydratedDisk: (filePath, hydrated) =>
+          this.reloadFromHydratedDisk(filePath, hydrated),
+        rewindInMemoryBeforeRow: (rowId, logEpoch) => {
+          this.deltaCoalescer.dispose();
+          this.projector.rewindInMemoryBeforeRow(rowId, logEpoch);
+          for (const sub of this.subscriptions.values())
+            this.emitSnapshotToSubscription(sub, "recovery");
+          if (this.publishedToIndex) this.callbacks.onSessionPublishedOrUpdated(this.getSummary());
+        },
+        applyModeSwitch: (mode) => this.applyModeSwitch(mode),
+        startFreshTurn: (input, options) => this.startFreshTurn(input, options),
       },
-      { nonBlocking: true },
-    );
-    if (startAck.status !== "accepted") return startAck;
-    return createCommandAck({
       commandId,
-      status: "accepted",
-      revisionAtDecision: this.projector.getRevision(),
-      result: { type: "editUserQuery", disposition: "rewind", sessionId: this.sessionId },
-    });
+      clientId,
+      payload,
+      inputOrigin,
+    );
   }
 
   private async startFreshTurn(
@@ -605,6 +583,8 @@ export class PiSessionController {
     }
     this.clientEventUnsub = client.onEvent((event) => this.handlePiEvent(event));
     this.clientExitUnsub = client.onExit((info) => this.handlePiExit(client, info));
+    this.lastActivityAt = Math.max(this.lastActivityAt, Date.now());
+    this.callbacks.onProcessActivityChanged?.();
   }
 
   private detachClientListeners(): void {
@@ -780,6 +760,9 @@ export class PiSessionController {
     );
     if (this.publishedToIndex && shouldNotifySessionIndexForCommit(commit)) {
       this.callbacks.onSessionPublishedOrUpdated(this.getSummary());
+    }
+    if (this.client?.alive && !isSessionRunningPhase(this.projector.getSnapshot().control.phase)) {
+      this.callbacks.onProcessActivityChanged?.();
     }
   }
 }

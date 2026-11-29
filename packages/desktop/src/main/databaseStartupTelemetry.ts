@@ -1,52 +1,19 @@
-import armsRum from "@arms/rum-electron";
 import {
-  ZCODE_VERSION,
   type DatabaseStartupState,
   type ArmsCustomEventPayload,
 } from "@zcode/shared";
-import { ensureDesktopDeviceMidSync } from "./desktopDeviceMid.js";
-import { buildFinalArmsCustomEventPayload } from "./desktopArmsCustomEvent.js";
 import { logger } from "./logger.js";
 
-const deviceMid = ensureDesktopDeviceMidSync();
 type Attempt = { lastStage: string; stageAt: number; databaseFinished: boolean; terminal: boolean };
 const attempts = new Map<string, Attempt>();
 
 function send(
-  state: DatabaseStartupState,
-  name: string,
-  value: number,
-  properties: ArmsCustomEventPayload["properties"] = {},
+  _state: DatabaseStartupState,
+  _name: string,
+  _value: number,
+  _properties: ArmsCustomEventPayload["properties"] = {},
 ) {
-  const eventId = `${state.attemptId}:${name}:${properties?.scope_id ?? properties?.database_id ?? state.sequence}`;
-  try {
-    const payload = buildFinalArmsCustomEventPayload({
-      payload: {
-        name,
-        group: "database_startup",
-        value,
-        properties: {
-          startup_event_id: eventId,
-          startup_id: state.startupId,
-          attempt_id: state.attemptId,
-          status: state.phase,
-          stage: state.failedPhase ?? state.phase,
-          error_code: state.errorCode ?? "none",
-          ...properties,
-        },
-      },
-      context: {
-        deviceMid,
-        platform: process.platform,
-        appVersion: ZCODE_VERSION,
-        armsEnv: armsRum.getConfig().env === "prod" ? "prod" : "local",
-        rendererId: 0,
-      },
-    });
-    armsRum.sendCustom(payload as Parameters<typeof armsRum.sendCustom>[0]);
-  } catch {
-    /* 上报入口失败不能阻断启动或失败提示。 */
-  }
+  // Pi Zero 已移除商业 ARMS 上报；仅保留本地启动失败日志记录。
 }
 
 /** 输入是 Host 聚合镜像；不访问数据库/故障磁盘、不写逐样本日志。 */

@@ -42,7 +42,6 @@ import { GitPane } from "@/GitPane.js";
 import { TreemappingPane } from "@/TreemappingPane.js";
 import { WhiteboardPane } from "@/WhiteboardPane.js";
 import { ModelTrajectoryPane } from "@/ModelTrajectoryPane.js";
-import { PluginStorePage } from "@/settings/PluginStorePage.js";
 import { DeveloperToolsPane } from "@/DeveloperToolsPane.js";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
@@ -1348,38 +1347,7 @@ export function AnimatedSidePanePanel({
                         ) : tab.type === "new-tab" ? (
                           openTabLauncher
                         ) : tab.type === "plugin-market" ? (
-                          <ServiceProvider services={services}>
-                            <div className="h-full min-w-0 overflow-y-auto p-4">
-                              <PluginStorePage
-                                onBack={
-                                  marketReturnTarget?.workspaceKey === workspaceKey &&
-                                  marketReturnTarget.ownerId === (sidePaneOwnerId ?? null)
-                                    ? () => {
-                                        const targetId = marketReturnTarget.tabId;
-                                        setMarketReturnTarget(null);
-                                        onCloseTab(tab.id);
-                                        if (visibleTabs.some((item) => item.id === targetId)) {
-                                          onActivateTab(targetId);
-                                        } else {
-                                          onOpenNewTab();
-                                        }
-                                      }
-                                    : undefined
-                                }
-                                embedded
-                                onCreateTask={onCreateTask}
-                                workspacePath={pluginUiTarget.workspacePath}
-                                workspaceIdentity={pluginUiTarget.workspaceIdentity}
-                                remoteSessionId={pluginUiTarget.remoteSessionId ?? undefined}
-                                sessionId={pluginUiTarget.sessionId}
-                                paneId={pluginUiTarget.paneId}
-                                isDesktop={isDesktop}
-                                isWindowsDesktop={isWindowsDesktop}
-                                isMacDesktop={isMacDesktop}
-                                isWebRemoteControl={mobileOverlay}
-                              />
-                            </div>
-                          </ServiceProvider>
+                          openTabLauncher
                         ) : tab.type === "developer-tools" ? (
                           <ServiceProvider services={services}>
                             <DeveloperToolsPane

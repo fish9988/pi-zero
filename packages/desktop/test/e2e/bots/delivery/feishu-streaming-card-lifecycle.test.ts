@@ -2,7 +2,7 @@ import { createBotProjectFixture } from "#e2e/bots/helpers/bots-service-harness"
 import { readFile } from "node:fs/promises";
 
 import type { BotsConfigFile, BotsStateFile, ZCodeStreamEvent } from "@zcode/shared";
-import { createBotsService } from "@zcode/services/node";
+import { createBotsService } from "@zcode/services/bots-legacy";
 import { createBotModelSelectionView } from "#e2e/bots/helpers/bots-service-harness";
 import { resolveE2ERuntimePath } from "#e2e/helpers/e2e-runtime-paths";
 

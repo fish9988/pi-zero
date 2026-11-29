@@ -26,8 +26,12 @@ export type {
   PiExtensionUiResponsePayload,
   PiHandshakeProbeOptions,
   PiHandshakeProbeResult,
+  PiIdleEvictionDecision,
+  PiIdleEvictionReason,
+  PiIdleProcessPolicyOptions,
   PiImageContent,
   PiLaunch,
+  PiLiveProcessCandidate,
   PiModelCatalogOptions,
   PiModelCatalogSnapshot,
   PiModelInfo,
@@ -62,7 +66,16 @@ export type {
   PiVersionProbeResult,
   ProjectionCommit,
   RecordGuidedInputParams,
+  ResolvedPiIdleProcessPolicy,
 } from "#src/pi-runtime/contract.js";
+
+export {
+  DEFAULT_PI_IDLE_SWEEP_INTERVAL_MS,
+  DEFAULT_PI_IDLE_TTL_MS,
+  DEFAULT_PI_MAX_LIVE_IDLE_PROCESSES,
+  resolvePiIdleProcessPolicy,
+  selectIdleProcessesToEvict,
+} from "#src/pi-runtime/domain/piIdleEvictionPolicy.js";
 
 export { isPiRecord } from "#src/pi-runtime/domain/piRpcTypes.js";
 
@@ -113,6 +126,14 @@ export {
 } from "#src/pi-runtime/adapters/piModelCatalog.js";
 
 export { createPiAgentService } from "#src/pi-runtime/adapters/piAgentService.js";
+
+export {
+  createDisabledBotsService,
+  createDisabledCloudContentService,
+  createDisabledHighspeedCardService,
+  createDisabledMarketingTouchService,
+  createDisabledOffPeakTaskService,
+} from "#src/pi-runtime/adapters/piDisabledCommercialServices.js";
 
 export {
   applyPiExtensionUiEvent,

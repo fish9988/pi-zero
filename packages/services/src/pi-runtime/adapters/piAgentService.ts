@@ -60,6 +60,7 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
     platform: options.platform,
     managedRuntimeDir: options.managedRuntimeDir,
     isBuiltinAskQuestionEnabled: options.isBuiltinAskQuestionEnabled,
+    idleProcessPolicy: options.idleProcessPolicy,
     onRuntimeLifecycle: (event) => {
       if (emittersDisposed) return;
       if (disposed && event.state === "available") return;

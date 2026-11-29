@@ -154,6 +154,14 @@ export type {
   RecordGuidedInputParams,
 } from "#src/pi-runtime/domain/piEventProjector.js";
 
+export type {
+  PiIdleEvictionDecision,
+  PiIdleEvictionReason,
+  PiIdleProcessPolicyOptions,
+  PiLiveProcessCandidate,
+  ResolvedPiIdleProcessPolicy,
+} from "#src/pi-runtime/domain/piIdleEvictionPolicy.js";
+
 export interface PiModelCatalogOptions {
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
@@ -178,6 +186,10 @@ export interface PiAgentServiceOptions {
   readonly prepareSessionCreation?: PiPrepareSessionCreation | undefined;
   /** 动态查询是否启用 Pi Zero 内置 `ask_question` 扩展（缺失按 true）。 */
   readonly isBuiltinAskQuestionEnabled?: (() => Promise<boolean> | boolean) | undefined;
+  /** 空闲 Pi 子进程自动休眠与并发上限策略（不传时使用默认值并支持环境变量覆盖）。 */
+  readonly idleProcessPolicy?:
+    | import("#src/pi-runtime/domain/piIdleEvictionPolicy.js").PiIdleProcessPolicyOptions
+    | undefined;
 }
 
 export interface PiDiscoveredSessionRecord {

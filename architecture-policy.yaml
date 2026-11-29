@@ -236,10 +236,6 @@ modules:
     roots:
       - packages/desktop/src
     managed: false
-  - id: formal-proof
-    roots:
-      - packages/formal-proof/src
-    managed: false
   - id: stream-animate
     roots:
       - packages/stream-animate/src
@@ -1860,3 +1856,14 @@ exceptions:
     paths:
       - packages/desktop/assets/gen-ui/**
     reason: Relocated static Gen UI sandbox viewer assets verbatim from deleted apps/zcode-cli visualize-plugin so pure Pi desktop builds independently without apps/zcode-cli.
+  - id: pi-zero-p0-telemetry-cleanup-existing-edit
+    rule: unmanaged-new-file
+    paths:
+      - packages/desktop/src/main/databaseStartupTelemetry.ts
+      - packages/desktop/src/main/desktopMcpTelemetry.ts
+      - packages/desktop/src/main/desktopZCodeDataSizeTelemetry.ts
+      - packages/desktop/src/main/localTtftExporter.ts
+      - packages/desktop/src/main/localTtftSpans.ts
+      - packages/desktop/src/main/rendererActionTraceBroker.ts
+      - packages/desktop/src/main/rendererActionTraceExporter.ts
+    reason: 已准入的存量桌面遥测文件仅移除 @arms/rum-electron 与 @opentelemetry/* 外部依赖并收敛为纯本地 no-op（specs/pi-zero-p0-commercial-telemetry-cleanup.md），不新增文件、不接管整个 packages/desktop/src/main 未受管模块。

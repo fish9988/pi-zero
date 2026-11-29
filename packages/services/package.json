@@ -11,6 +11,7 @@
     "./cua-permission-broker": "./src/cua-permission-broker/index.ts",
     "./pi-runtime": "./src/pi-runtime/index.ts",
     "./process/processTreeTerminator": "./src/process/processTreeTerminator.ts",
+    "./bots-legacy": "./src/bots/botsService.ts",
     "./node": "./src/node.ts"
   },
   "scripts": {

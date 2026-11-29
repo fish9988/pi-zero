@@ -215,7 +215,6 @@
     "packages/ui/src/components/ai-elements",
     ".claude/skills",
     ".agents/skills",
-    "packages/formal-proof",
     "apps/zcode-cli",
     "vendor/acp-kernel",
     "packages/zcode-cua",

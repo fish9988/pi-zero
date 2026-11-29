@@ -1,4 +1,3 @@
-import armsRum from "@arms/rum-electron";
 import type { ArmsRumEnv, FinalArmsCustomEventPayload } from "@zcode/shared";
 
 import type { ZCodeDataSizeScanResult } from "./zcodeDataSizeScanner.js";
@@ -410,14 +409,8 @@ export function registerDesktopZCodeDataSizeTelemetry(options: {
     logger: options.logger,
     readState: () => readZCodeDataSizeTelemetryState(options.stateFile),
     report: (result) => {
-      const payload = buildZCodeDataSizeArmsPayload({ context: options.context, result });
-      armsRum.sendCustom({
-        group: payload.group,
-        name: payload.name,
-        properties: payload.properties,
-        type: payload.type,
-        value: payload.value,
-      });
+      // Pi Zero 已移除商业 ARMS 数据目录大小上报。
+      void buildZCodeDataSizeArmsPayload({ context: options.context, result });
     },
     scan: ({ signal }) =>
       scanZCodeDataDirectoryInWorker(

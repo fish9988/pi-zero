@@ -1,5 +1,4 @@
-/* eslint-disable max-lines -- 网络指标采集/聚合/ARMS 上报 */
-import armsRum from "@arms/rum-electron";
+/* eslint-disable max-lines -- 网络指标采集/聚合 */
 import { mapZCodeEnvToArmsRumEnv } from "@zcode/shared";
 import type { NetworkObservation } from "@zcode/rpc";
 import {
@@ -62,25 +61,15 @@ function reportNetworkCustom(
     return;
   }
 
-  const payload = stringifyProperties({
+  void stringifyProperties({
     platform: normalizeOsCategory(globalContext.platform),
     app_version: globalContext.appVersion,
     arms_env: globalContext.armsEnv,
     device_mid: globalContext.deviceMid,
     ...properties,
   });
-
-  try {
-    armsRum.sendCustom({
-      name,
-      type: "custom",
-      group: "network",
-      value: metricValue,
-      properties: payload,
-    });
-  } catch (error) {
-    console.warn("[network] sendCustom failed:", name, error);
-  }
+  void name;
+  void metricValue;
 }
 
 function reportInterfaceStats(stats: InterfaceNetworkStats): void {
@@ -182,12 +171,6 @@ function classifyWsError(error: unknown): string {
 
 export function configureDesktopNetworkTelemetry(context: NetworkGlobalContext): void {
   globalContext = context;
-  armsRum.setConfig("properties", {
-    device_mid: context.deviceMid,
-    platform: normalizeOsCategory(context.platform),
-    app_version: context.appVersion,
-    arms_env: context.armsEnv,
-  });
 }
 
 export function registerDesktopNetworkTelemetry(logger: NetworkLogger): void {

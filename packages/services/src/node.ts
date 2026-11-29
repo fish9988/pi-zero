@@ -50,6 +50,11 @@ import { HOST_WORKTREE_COMMAND } from "#src/zcode-agent/zcodeAgent.js";
 import { createTaskGroupService, ITaskGroupService, groupTaskKey } from "#src/task-groups/index.js";
 import {
   PiModelCatalog,
+  createDisabledBotsService,
+  createDisabledCloudContentService,
+  createDisabledHighspeedCardService,
+  createDisabledMarketingTouchService,
+  createDisabledOffPeakTaskService,
   createPiAgentService,
   createPiAugmentedModelSelectionService,
   disposeAllPiProcesses,
@@ -67,12 +72,10 @@ import { createGenUiService } from "./gen-ui/node.js";
 // import { channelReplyHostRequestSchema, channelReplyResultSchema } from "@zcode/shared";
 /* eslint-disable max-lines -- host process 服务注册和启动装配需要集中维护，拆散后会更难追踪依赖注入顺序 */
 // Node.js service implementations — NOT safe to import in browser code
-import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  createNodeProviderRuntimePathEnv,
   NodeModelSelectionConfigRepository,
   PERSONAL_PROVIDER_CONFIG_FILE_NAME,
 } from "@zcode/provider-node";
@@ -94,27 +97,17 @@ import {
   type DynamicWorkflowMode,
   type ProviderProvisioningSourceTrigger,
   toBearerAuthorization,
-  ZCODE_CLIENT_LANGUAGE_ENV,
 } from "@zcode/shared";
 
 export {
   materializeZCodeBuiltinProviderConfig,
   ZCODE_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
 } from "@zcode/provider-node";
-import { randomUUID } from "node:crypto";
-import { getAppConfigDir as getContentAppConfigDir } from "#src/paths.js";
 import { ICloudContentService } from "#src/cloud-content/cloudContent.js";
-import { createCloudContentService } from "#src/cloud-content/cloudContentService.js";
 import { IMarketingTouchService } from "#src/marketing-touch/marketingTouch.js";
-import { createMarketingTouchService } from "#src/marketing-touch/marketingTouchService.js";
 import { IVoiceInputService } from "#src/voice-input/contract.js";
 import { createVoiceInputService } from "#src/voice-input/voiceInputService.js";
-import { createMarketingAssetRegistry } from "#src/marketing-touch/marketingAssetRegistry.js";
 import type { IChannel } from "@zcode/rpc";
-import {
-  readTopicResourceFromRelay,
-  validateTopicResourceFromRelay,
-} from "./zcode-agent/topicResourceRelayClient.js";
 export {
   createTopicResourcePeers,
   type TopicResourcePeers,
@@ -235,7 +228,6 @@ export type {
   CuaHelperInstallerOptions,
 } from "./cua-permission-broker/index.js";
 export { createProjectWorkspaceNavigation } from "#src/project-workspace-navigation/index.js";
-export { createBotsService } from "./bots/botsService.js";
 export { createFileWatcherService } from "./fileWatcher/fileWatcherService.js";
 export { createOAuthService } from "./oauth/oauthService.js";
 export { createOAuthProviderLogoutHandler } from "./oauth/oauthProviderLogout.js";
@@ -422,7 +414,6 @@ export {
 
 import {
   buildServerRemoteWorkspaceIdentity,
-  DEFAULT_APP_TOOL_SEARCH_MODE,
   remoteHostIdFromWorkspaceIdentity,
 } from "@zcode/shared";
 import { SourceServerWorkspaceAliasRepo } from "./session/sourceServerWorkspaceAliasRepo.js";
@@ -494,26 +485,16 @@ import { createLegacyTeamOrganizationResolver } from "./model-provider/legacyTea
 import { createObservableSettingService } from "./setting/observableSettingService.js";
 import { createCredentialService } from "./credential/credentialService.js";
 import { createBroadcastService } from "./broadcast/broadcastService.js";
-import {
-  createZCodeAgentService,
-  getInProcessPluginUserOptionsReader,
-} from "./zcode-agent/zcodeAgentService.js";
+import { getInProcessPluginUserOptionsReader } from "./zcode-agent/zcodeAgentService.js";
 import type { PluginUserOptionsReader } from "./zcode-agent/pluginHostQueriesClient.js";
 import type { ZCodeAgentCommandResolver } from "./zcode-agent/zcodeAgentProcessManager.js";
-import { buildAgentTelemetrySpawnEnv } from "./zcode-agent/agentTelemetryEnv.js";
-import { resolveZCodeAgentPresentationSurface } from "./zcode-agent/zcodeAgentPresentationSurface.js";
 import { createZCodeTaskServiceAdapter } from "./zcode-agent/zcodeTaskServiceAdapter.js";
 import { createZCodeSessionService } from "./zcode-session/zcodeSessionService.js";
 import { createZCodeTaskIndexSyncer } from "./zcode-agent/zcodeTaskIndexSyncer.js";
 import { TaskIndexRepo } from "./session/taskIndexRepo.js";
 import { AutomationRepo } from "#src/session/automationRepo.js";
 import type { AppSettings } from "@zcode/shared";
-import { createBotsService } from "./bots/botsService.js";
-import { BotsRepo } from "#src/bots/repo.js";
-import {
-  createBotProjectRuntime,
-  type BotProjectConnection,
-} from "#src/bot-project-runtime/index.js";
+import type { BotProjectConnection } from "#src/bot-project-runtime/index.js";
 export type { BotProjectConnection } from "#src/bot-project-runtime/contract.js";
 import type { SessionMessageSendRequested } from "#src/session/sessionMailbox.js";
 import { createFileWatcherService } from "./fileWatcher/fileWatcherService.js";
@@ -608,44 +589,19 @@ import type {
   RuntimeTaskReporter,
 } from "#src/process/runtimeProcessLifecycle.js";
 import { initializeRuntimeProcessEnv } from "./runtime-tools/runtimeCommandEnv.js";
-import {
-  buildAgentEndpointOriginEnv,
-  buildAgentRuntimeEnv,
-} from "./runtime-tools/agentProxyEnv.js";
 import { ensureAppCaCert } from "./runtime-tools/appCaCert.js";
 import { buildHelperOpenArgs, isCuaLocalDevelopmentRuntime } from "@zcode/zcode-cua/broker/server";
 import { createServiceLogger, type ServiceLogger } from "#src/logger/serviceLogger.js";
 import { ensureTelemetryDeviceMid } from "#src/telemetry/telemetryCore.js";
 import { IOffPeakTaskService } from "./session/offPeakTask.js";
-import type { HighspeedMockScenario } from "@zcode/shared";
 import { IHighspeedCardService } from "./highspeed/highspeedCard.js";
-import {
-  buildHighspeedCodingPlanAuthHeaders,
-  HighspeedCardService,
-  createHighspeedHttpTransport,
-} from "./highspeed/highspeedCardService.js";
-import { createHighspeedMockTransport } from "./highspeed/highspeedMockTransport.js";
-import { OffPeakTaskService } from "./session/offPeakTaskService.js";
 import { OffPeakTaskRepo } from "./session/offPeakTaskRepo.js";
-import { createOffPeakServerClient } from "./session/offPeakServerClient.js";
 import {
   buildOffPeakRequestAuth,
-  createOffPeakOriginResolver,
   resolveOffPeakCredentials,
-  resolveOffPeakCodingPlanSupport,
-  resolveOffPeakMockUpstream,
 } from "./session/offPeakRuntimeModel.js";
+import { resolveOfficialMcpCredentials } from "./official-mcp/officialMcpCredentials.js";
 import {
-  createOfficialMcpAuthHeadersResolver,
-  resolveOfficialMcpCredentials,
-} from "./official-mcp/officialMcpCredentials.js";
-import {
-  createOfficialMcpTrustedOriginRegistry,
-  OFFICIAL_MCP_DEV_TRUSTED_ORIGINS_ENV,
-} from "@zcode/shared";
-import {
-  BROKER_SOCKET_ENV,
-  BROKER_UNAVAILABLE_ENV,
   createCuaPipSessionService,
   createCuaProductMcpServerResolver,
   createProductCuaHelperHost,
@@ -677,42 +633,32 @@ import {
 } from "#src/cua-permission-broker/windowsCuaDevRuntime.js";
 import { createCanonicalCuaHelperInstaller } from "./cua-permission-broker/cuaHelperInstaller.js";
 import { WindowsCuaHelperHost } from "#src/cua-permission-broker/windowsCuaDevHelperHost.js";
-import {
-  getStableCuaPipeName,
-  resolveStableCuaWinRecipe,
-} from "#src/cua-permission-broker/stableCuaTransport.js";
+import { getStableCuaPipeName } from "#src/cua-permission-broker/stableCuaTransport.js";
 import { HELPER_APP_NAME } from "@zcode/zcode-cua/broker/helperConstants";
 import { resolveBrokerSocketPath } from "@zcode/zcode-cua/broker/socketPath";
 import {
-  DEFAULT_ZCODE_MODEL_CONTEXT_BUDGET_STRATEGY,
   ZCODE_JWT_INVALID_BROADCAST_CHANNEL,
   formatLogPrefix,
   isCredentialDecryptError,
   isBuiltinOAuthProvider,
   isStartPlanModelProviderId,
-  OFF_PEAK_PROVIDER_IDS,
   BIGMODEL_PROVIDER_ID,
   type ProviderFamilyDomain,
   type OAuthAccountAvailability,
   type ServiceAuthorityMode,
   resolveRuntimeZCodeEndpointOrigin,
-  resolveSafeTelemetryHostname,
   type BrowserBackendDescriptor,
   type BrowserClientMode,
   type BrowserCommand,
   isZCodeCuaMcpCommand,
   isZCodeCuaMcpPackageArg,
   isZCodeCuaInternalFeatureEnabled,
-  ZCODE_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   type ZCodeAutomation,
   type ZCodeAutomationRun,
-  getCapturedZCodeAgentTelemetryEnv,
-  ZCODE_DESKTOP_CONTEXT_PROMPT_ENABLED_ENV,
   ZAI_PROVIDER_ID,
   zcodeAccountAccessSchema,
   zcodeProviderAccountAccessSchema,
   ZCODE_VERSION,
-  ZCODE_ENV,
   buildRuntimeZCodeApiUrl,
 } from "@zcode/shared";
 
@@ -1415,15 +1361,6 @@ export function createLocalServices(options: {
   // 让 ZCode Agent、终端、认证 runtime 共用同一套命令解析结果。
   initializeRuntimeProcessEnv(options?.runtimeProcessEnvPatch);
 
-  const desktopContextPromptEnabledRaw =
-    process.env[ZCODE_DESKTOP_CONTEXT_PROMPT_ENABLED_ENV]?.trim();
-  const desktopContextPromptEnabled =
-    desktopContextPromptEnabledRaw === "1"
-      ? true
-      : desktopContextPromptEnabledRaw === "0"
-        ? false
-        : undefined;
-
   // app 自签 CA：首次启动生成一份根 CA（幂等），供 agent 子进程经 NODE_EXTRA_CA_CERTS 信任、
   // 出口代理用其私钥重签。生成失败不应阻断启动（例如只读文件系统），仅记录日志后继续。
   try {
@@ -1924,10 +1861,6 @@ export function createLocalServices(options: {
     grantWorkspaceHookTrust: (params) => zcodeAgentService.grantWorkspaceHookTrust(params),
   });
   const memoryService = createMemoryService();
-  // 只要当前进程已经装配 Provider Runtime，就由该 Environment 自己的 Selection View
-  // 决定执行就绪状态。Desktop-attached remote 也读取远端自己的 Config/Account Facts。
-  const modelSelectionReadinessSource = providerRuntime.modelSelection;
-  const agentAccountProviderConfigSource = accountProviderConfigSource;
   // ===== Computer Use Helper lifecycle 层（port 自 feat）=====
   // 约束：lifecycle coordinator 懒获取 + 代际 fence（dispose 仅来自显式 workspace 生命周期）；
   // 不创建定时健康探测；Helper restart 尽可能复用 host transport，既有 Agent 的 session、
@@ -2355,16 +2288,6 @@ export function createLocalServices(options: {
     },
   });
   // OffPeakTaskService 单例在下方 DI register IIFE 中创建（晚于 agent service）；
-  // 用前向引用 holder 惰性绑定——offPeak/create 协议请求只会发生在服务集合装配完成后。
-  let offPeakTaskServiceForAgent: OffPeakTaskService | undefined;
-  // desktop-attached-remote 装配不暴露 Off-Peak 工具面（远程不在支持范围）。
-  const offPeakToolWiring =
-    options?.serviceAuthorityMode === "desktop-attached-remote"
-      ? {}
-      : {
-          resolveOffPeakClientConfig: () => codingPlanSubscriptionService.getOffPeakClientConfig(),
-          resolveOffPeakTaskService: () => offPeakTaskServiceForAgent,
-        };
   const setWorkspaceProjection =
     options?.setWorkspaceProjection ?? localSettings?.setWorkspaceProjection;
   setWorkspaceProjection?.(async (settings) => {
@@ -2467,12 +2390,12 @@ export function createLocalServices(options: {
   // primaryWindowCoordinator 创建并复用已有窗口，renderer 刷新复用原 Host。以后支持多个主窗口时，
   // 删除需要改由 main 跨 Host 协调（docs/git/worktree.md §8.3）。
   const worktreeRemovalGate = createWorktreeRemovalGate();
-  // Route A 引擎切换点：默认走原生 Pi 适配器，仅在显式设置 ZCODE_AGENT_ENGINE=legacy 时回退旧引擎。
-  const useLegacyAgentEngine = process.env.ZCODE_AGENT_ENGINE?.trim().toLowerCase() === "legacy";
-  const piModelCatalog = useLegacyAgentEngine ? null : new PiModelCatalog();
-  const effectiveModelSelection = piModelCatalog
-    ? createPiAugmentedModelSelectionService(providerRuntime.modelSelection, piModelCatalog)
-    : providerRuntime.modelSelection;
+  // Pi Zero 原生引擎：固定直连 Pi RPC 适配器，已移除退役的旧版 ZCode 引擎回退分支。
+  const piModelCatalog = new PiModelCatalog();
+  const effectiveModelSelection = createPiAugmentedModelSelectionService(
+    providerRuntime.modelSelection,
+    piModelCatalog,
+  );
   const prepareSessionCreation = async (target: {
     workspacePath: string;
     workspaceIdentity?: string;
@@ -2489,16 +2412,14 @@ export function createLocalServices(options: {
     });
     return { sessionId: prepared.taskId, additionalDirectories: prepared.additionalDirectories };
   };
-  const piAgentService = useLegacyAgentEngine
-    ? null
-    : createPiAgentService({
-        catalog: piModelCatalog ?? undefined,
-        prepareSessionCreation,
-        isBuiltinAskQuestionEnabled: async () =>
-          (await settingService.get()).piBuiltinAskQuestionEnabled !== false,
-      });
+  const piAgentService = createPiAgentService({
+    catalog: piModelCatalog,
+    prepareSessionCreation,
+    isBuiltinAskQuestionEnabled: async () =>
+      (await settingService.get()).piBuiltinAskQuestionEnabled !== false,
+  });
   const piUnifiedProject =
-    piAgentService && (!options?.projectStorageHostId || options.projectStorageHostId === "local")
+    !options?.projectStorageHostId || options.projectStorageHostId === "local"
       ? createPiUnifiedProjectService({
           base: baseProjectService,
           repository: () => taskIndexRepo.getProjectRepository(),
@@ -2516,286 +2437,28 @@ export function createLocalServices(options: {
   if (piUnifiedProject) {
     projectService = piUnifiedProject.service;
   }
-  const zcodeAgentService: IZCodeAgentService =
-    piAgentService ??
-    createZCodeAgentService({
-      credentialCipherProvider,
-      runSessionOperation: (target, operation) =>
-        worktreeRemovalGate.runSessionOperation(
-          target.sessionId,
-          async () => {
-            // 只有本地任务可能运行在受管 worktree 中；cwd 只经 tasks-index 同一行得到（§2.1）。
-            // 没有任务行时返回 null（未知），由闸门在删除期间拒绝，不回退为 workspace 目录。
-            if (target.workspaceIdentity?.trim()) return target.workspacePath;
-            return (await taskIndexRepo.getProjectRepository()).readTaskCwd({
-              workspacePath: target.workspacePath,
-              taskId: target.sessionId,
-            });
-          },
-          operation,
-        ),
-      resolveAppControlService: () => appControlService,
-      appControlSourceServerId: options?.projectStorageHostId ?? "local",
-      useSharedTaskRuntime: async (target) => {
-        if (options?.projectStorageHostId && options.projectStorageHostId !== "local") return false;
-        return !(await taskIndexRepo.getProjectRepository()).hasProjectWorkspace(target);
-      },
-      prepareProjectExecution,
-      prepareForkCreation: async (target) => {
-        (await taskIndexRepo.getProjectRepository()).reserveCreatedTask({
-          task: { ...target, taskId: target.sessionId },
-          parentTaskId: target.parentSessionId,
-        });
-      },
-      prepareSessionCreation,
-      resolveSessionDirectories: async (target) =>
-        (await projectService.resolveSessionDirectories({ ...target, taskId: target.sessionId }))
-          .additionalDirectories,
-      ...(agentAccountProviderConfigSource
-        ? { accountProviderConfigSource: agentAccountProviderConfigSource }
-        : {}),
-      accountRequestAuthService,
-      readRequestVerificationConfig: () =>
-        codingPlanSubscriptionService.getRequestVerificationConfig(),
-      ...(modelSelectionReadinessSource ? { modelSelectionReadinessSource } : {}),
-      authorizeLocalMediaPreviewPath: options?.authorizeLocalMediaPreviewPath,
-      ...offPeakToolWiring,
-      // 动态工作流灰度：与 Off-Peak 不同，
-      // 这里不按 serviceAuthorityMode 裁剪——SSH/WSL/Docker 的 desktop-attached-remote Host
-      // 是它自己那些 workspace 的唯一裁决者，灰度开启时远程 workspace 同样提供工作流。
-      resolveDynamicWorkflowClientConfig: () =>
-        codingPlanSubscriptionService.getDynamicWorkflowClientConfig(),
-      ...(resolveDynamicWorkflowUserMode ? { resolveDynamicWorkflowUserMode } : {}),
-      forwardDynamicWorkflowUserMode: options?.forwardDynamicWorkflowUserMode,
-      commandResolver: options?.zcodeAgentCommandResolver,
-      presentationSurface: resolveZCodeAgentPresentationSurface({
-        runtimeSurface: options?.agentTelemetry?.runtimeSurface,
-        serviceAuthorityMode: options?.serviceAuthorityMode,
-        desktopContextPromptEnabled,
-      }),
-      onAutomationManualRunRequested: options?.onAutomationManualRunRequested,
-      // createLocalServices 虽然暴露了 reporter 注入点，旧装配却没有继续传给
-      // ZCodeAgentProcessManager，导致 host 永远不向 main 上报 Agent spawn/exit，进程监控器
-      // 因而看不到实际运行的 Agent，也无法验证只读到可写升级是否复用同一进程。
-      processLifecycleReporter: options?.processLifecycleReporter,
-      spawnFallbackCwd: options?.zcodeAgentSpawnFallbackCwd,
-      // browser-use：host→main 执行桥透传给 agent service 的 onRequest browserExecute 路由。
-      browserControlExecutor: options?.browserControlExecutor,
-      // 机器人凭据只归属于授权 Host；远端独立服务不能借用本机配置扩大读取范围。
-      // 渠道工具等待插件入口接入，仅停用默认发送接线，保留完整实现。
-      // channelReplyExecutor: async (value) => {
-      //   const request = channelReplyHostRequestSchema.parse(value);
-      //   if (
-      //     options?.topicResourceRelayChannel &&
-      //     (isDesktopAttachedRemote || request.remoteSessionId)
-      //   )
-      //     return channelReplyResultSchema.parse(
-      //       await options.topicResourceRelayChannel(request).call("reply", request),
-      //     );
-      //   if (isDesktopAttachedRemote) throw new Error("Desktop channel reply peer unavailable");
-      //   const bots = services.getOptional(IBotsService);
-      //   if (!bots?.replyToChannel) throw new Error("Bot channel reply unavailable");
-      //   return bots.replyToChannel(request);
-      // },
-      topicResourceExecutor: async (request, signal) => {
-        if (
-          options?.topicResourceRelayChannel &&
-          (isDesktopAttachedRemote || request.remoteSessionId)
-        )
-          return readTopicResourceFromRelay(
-            options.topicResourceRelayChannel(request),
-            request,
-            signal,
-          );
-        if (isDesktopAttachedRemote) throw new Error("Desktop topic resource peer unavailable");
-        const bots = services.getOptional(IBotsService);
-        if (!bots?.readTopicResource) throw new Error("Topic resource service is unavailable");
-        return bots.readTopicResource({ ...request, signal });
-      },
-      topicResourceValidator: async (request, signal) => {
-        if (
-          options?.topicResourceRelayChannel &&
-          (isDesktopAttachedRemote || request.remoteSessionId)
-        )
-          return validateTopicResourceFromRelay(
-            options.topicResourceRelayChannel(request),
-            request,
-            signal,
-          );
-        if (isDesktopAttachedRemote) throw new Error("Desktop topic resource peer unavailable");
-        const bots = services.getOptional(IBotsService);
-        if (!bots?.validateTopicResource)
-          throw new Error("Topic resource authorization is unavailable");
-        return bots.validateTopicResource({ ...request, signal });
-      },
-      // 官方 Server MCP 身份头：host 是唯一身份权威，Agent 经反向请求索取。
-      // Provider 存在性读取正式 Model Selection View；不恢复旧 Provider Snapshot。
-      officialMcpAuthHeadersResolver: createOfficialMcpAuthHeadersResolver({
-        accountRequestAuthService,
-        getRegistryRevision: () =>
-          providerRuntime.registryService.getSnapshot()?.registry.revision ?? null,
-        loadOAuthIdentityMaterial: () => oauthCredentialRepo.loadIdentityMaterial(),
-        loadOAuthAccountMaterial,
-        modelSelectionService: providerRuntime.modelSelection,
-      }),
-      // host 是身份权威边界：provenance/origin 必须在这里再校验一次，不能只依赖 agent
-      // adapter 的 fetch wrapper。判定实现与 CLI 侧共用 @zcode/shared 的同一份，避免分叉。
-      // origin 解析复用 resolveCurrentZCodeEndpointOrigin——与闲时任务同口径（含 settings
-      // 覆盖），否则会出现"闲时任务能连、官方 MCP 连不上"。
-      // dev 开关必须同样传入，否则本地自测会被 host 单方面拒绝。
-      officialMcpTrustedOrigins: createOfficialMcpTrustedOriginRegistry({
-        devTrustedOriginsRaw: process.env[OFFICIAL_MCP_DEV_TRUSTED_ORIGINS_ENV],
-        resolveZCodeApiOrigin: resolveCurrentZCodeEndpointOrigin,
-      }),
-      cuaOperationStateReporter: shouldEnableCuaOperationStateReporter({
-        serviceAuthorityMode: options?.serviceAuthorityMode,
-        hasReporter: Boolean(options?.cuaOperationStateReporter),
-      })
-        ? options?.cuaOperationStateReporter
-        : undefined,
-      // ZCode 只发布 turn/session 事实；面板 terminal policy 由 producer coordinator 决定。
-      ...(options?.serviceAuthorityMode === "desktop-local"
-        ? {
-            onCuaPipSessionLifecycle: (_workspace, event) => {
-              void cuaPipSessionService.publishLifecycle(event);
-            },
-          }
-        : {}),
-      // 设置页的 HTTP 代理、No Proxy + 自定义 CA 按 spawn 时读取注入 agent 子进程 env，
-      // 覆盖模型 API / MCP / Bash 出口流量并信任用户显式配置的证书；改动后下次启动 agent 生效。
-      resolveSpawnEnv: async (context) => {
-        const [settings] = await Promise.all([settingService.get(), providerRuntime.start()]);
-        const agentNetwork =
-          isDesktopAttachedRemote && options?.remoteAgentNetwork
-            ? options.remoteAgentNetwork
-            : {
-                httpProxy: settings.httpProxy,
-                noProxy: settings.httpProxyNoProxy,
-              };
-        const cuaPluginEnabled = isCuaEnabledForContext(context);
-        let cuaProductHelperEnv: Record<string, string> = {};
-        if (cuaPluginEnabled && (process.platform === "darwin" || process.platform === "win32")) {
-          const brokerSocket =
-            process.platform === "win32" ? getStableCuaPipeName() : resolveBrokerSocketPath();
-          cuaProductHelperEnv = {
-            [BROKER_SOCKET_ENV]: brokerSocket,
-            [ZCODE_CUA_PLUGIN_AUTHORITY_ENV_KEY]: randomBytes(16).toString("hex"),
-          };
-          if (process.platform === "win32") {
-            const recipe = await resolveStableCuaWinRecipe();
-            if (recipe) {
-              cuaProductHelperEnv["ZCODE_CUA_WIN_HELPER_RECIPE"] = JSON.stringify({
-                ...recipe,
-                hostPid: process.pid,
-              });
-            } else {
-              cuaProductHelperEnv = {
-                [BROKER_UNAVAILABLE_ENV]:
-                  "broker_unavailable: windows helper recipe could not be resolved",
-              };
-            }
-          }
-        }
-        const telemetryEnv = getCapturedZCodeAgentTelemetryEnv();
-        const telemetryConfigured = Boolean(
-          telemetryEnv.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ||
-          telemetryEnv.OTEL_EXPORTER_OTLP_ENDPOINT,
-        );
-        const telemetryProfile = telemetryConfigured
-          ? await oauthCredentialRepo.loadActiveUserProfile().catch(() => null)
-          : null;
-        const telemetryDeviceMid = telemetryConfigured
-          ? options?.agentTelemetry?.getDeviceMid?.()?.trim()
-          : undefined;
-        // Host 是旧配置迁移的唯一写入者。Agent spawn 前等待初始化完成，避免 Worker
-        // 先拿到尚不存在的 provider_config.json 并发布短暂空 Registry。
-        await providerConfigRuntime.start();
-        return {
-          ...buildAgentRuntimeEnv({
-            httpProxy: agentNetwork.httpProxy,
-            noProxy: agentNetwork.noProxy,
-            caCertPath: settings.httpProxyCaCertPath,
-          }),
-          // 把 host 解析出的权威 origin（含 settings 覆盖）下发给 agent，否则 agent 侧只按
-          // env 推导，test env + 自定义端点时两侧信任判定的输入分叉、官方 MCP 整体 fail closed。
-          ...buildAgentEndpointOriginEnv(await resolveCurrentZCodeEndpointOrigin()),
-          // Agent 模型请求的 X-Client-Language 默认取 Agent 进程 Intl（Dock 启动无 LANG 时回退 en-US），
-          // 跟界面语言无关；这里把 Host 的实时界面语言按 spawn 时下发，切换语言后下一次启动 Agent 生效。
-          // 远端 Host 不注入 resolveClientLanguage，保持远端 Intl 行为。
-          ...buildAgentClientLanguageEnv(options?.resolveClientLanguage?.()),
-          // broker 凭据（socket/token）注入 agent spawn env，让内置 zcode-cua plugin 的
-          // computer-use MCP server 经 __zcode-plugin-host 恢复 token 后连上 broker。
-          ...cuaProductHelperEnv,
-          ...buildAgentTelemetrySpawnEnv({
-            deviceMid: telemetryDeviceMid,
-            runtimeSurface: options?.agentTelemetry?.runtimeSurface ?? "remote_workspace_host",
-            telemetryEnv,
-            userId: telemetryProfile?.id,
-          }),
-          ...createNodeProviderRuntimePathEnv({
-            // Built-in Active 路径按当前 Endpoint 隔离，不能通过同步的固定路径
-            // getter 读取；Agent spawn 必须等待本轮 Endpoint Source 完成解析和物化。
-            zcodeBuiltinFilePath: await providerConfigRuntime.resolveZCodeBuiltinActiveFilePath(),
-            personalFilePath: join(resolveAppConfigDir(), PERSONAL_PROVIDER_CONFIG_FILE_NAME),
-          }),
-        };
-      },
-      ...(!isDesktopAttachedRemote
-        ? {
-            prepareRuntimeWorkspace: subagentsService.prepareRuntimeState,
-            readSubagentRuntimeConfig: subagentsService.readRuntimeConfig,
-          }
-        : {}),
-      ...(isDesktopAttachedRemote
-        ? { sessionRuntimePreferencesAuthority: "external" as const }
-        : {
-            sessionRuntimePreferencesAuthority: "local" as const,
-            resolveSessionRuntimePreferences: async (scope) => {
-              // 预算已统一，不能把可选远端配置作为本地/手机 shared-host 建会话的前置条件。
-              const settings = await settingService.get();
-              const modelContextBudgetStrategy = DEFAULT_ZCODE_MODEL_CONTEXT_BUDGET_STRATEGY;
-              return {
-                askUserQuestionAutoResolutionEnabled:
-                  settings.askUserQuestionAutoResolutionEnabled !== false,
-                nativeSearchEnhancementsEnabled: settings.nativeSearchEnhancementsEnabled !== false,
-                toolSearchMode: settings.toolSearchMode ?? DEFAULT_APP_TOOL_SEARCH_MODE,
-                memoryEnabled: settings.memoryEnabled === true,
-                modelContextBudgetStrategy,
-                ...(settings.contextCompression
-                  ? { contextCompression: settings.contextCompression }
-                  : {}),
-                // user-execution 只消费 Shell；共享默认策略是统一 result schema 的兼容占位，
-                // 不会覆盖 runtime-materialization 阶段已经固定的 strategy。
-                ...(scope === "user-execution" && settings.integratedTerminalShell
-                  ? { integratedTerminalShell: settings.integratedTerminalShell }
-                  : {}),
-              };
-            },
-          }),
-    });
+  const zcodeAgentService: IZCodeAgentService = piAgentService;
   const piConfigService = createPiConfigService({
     catalog: piModelCatalog,
-    agentService: piAgentService ?? undefined,
+    agentService: piAgentService,
   });
-  const effectiveProviderSettings = piModelCatalog
-    ? createPiSyncedProviderSettingsService({
-        base: providerRuntime.providerSettings,
-        agentDir: resolvePiAgentDir(),
-        readProviderApiKey: async (providerId, credentialKey) => {
-          const candidates = [credentialKey, `provider:${providerId}`].filter(
-            (k): k is string => typeof k === "string" && k.length > 0,
-          );
-          for (const key of candidates) {
-            const val = await credentialService.load(key).catch(() => null);
-            if (typeof val === "string" && val.trim()) return val.trim();
-          }
-          return null;
-        },
-        onSynced: () => {
-          void piModelCatalog.refresh().catch(() => {});
-        },
-      })
-    : providerRuntime.providerSettings;
+  const effectiveProviderSettings = createPiSyncedProviderSettingsService({
+    base: providerRuntime.providerSettings,
+    agentDir: resolvePiAgentDir(),
+    readProviderApiKey: async (providerId, credentialKey) => {
+      const candidates = [credentialKey, `provider:${providerId}`].filter(
+        (k): k is string => typeof k === "string" && k.length > 0,
+      );
+      for (const key of candidates) {
+        const val = await credentialService.load(key).catch(() => null);
+        if (typeof val === "string" && val.trim()) return val.trim();
+      }
+      return null;
+    },
+    onSynced: () => {
+      void piModelCatalog.refresh().catch(() => {});
+    },
+  });
   providerConnectivityAgentService = zcodeAgentService;
   // Helper health probe 短暂超时不应在 Computer Use turn 中途回收 Agent。resolver 会把 restart
   // 推迟到下一个 request/turn 边界；若 broker 确实已失效，当前 turn 会自然失败并由下一次请求恢复。
@@ -2962,40 +2625,6 @@ export function createLocalServices(options: {
     service: appControlService,
     sourceServerId: options?.projectStorageHostId ?? "local",
   });
-  const botsRepo = new BotsRepo();
-  const botLog = createServiceLogger("bots");
-  const botRemoteWorkspaceService = options.resolveBotProjectConnection
-    ? createBotProjectRuntime({
-        remoteProjectService,
-        resolveOnline: options.resolveBotProjectConnection,
-        onConnectionsChanged: (listener) =>
-          broadcastService.onMessage((event) => {
-            if (event.channel === "state:projects") listener();
-          }),
-        readBoundTargets: async () =>
-          Object.values((await botsRepo.readState()).bots).flatMap((context) =>
-            context.workspaceIdentity
-              ? [
-                  {
-                    workspacePath: context.workspacePath,
-                    workspaceIdentity: context.workspaceIdentity,
-                    hostId: context.hostId,
-                  },
-                ]
-              : [],
-          ),
-        readRuntimePreferences: async () => {
-          const settings = await settingService.get();
-          return {
-            askUserQuestionAutoResolutionEnabled:
-              settings.askUserQuestionAutoResolutionEnabled !== false,
-            modelIoFullRetentionEnabled: settings.modelIoFullRetentionEnabled === true,
-            pluginAutoRecommendationEnabled: settings.pluginAutoRecommendationEnabled === true,
-          };
-        },
-        warn: (message) => botLog.warn(message),
-      })
-    : undefined;
   const oauthService = createOAuthService(credentialService, {
     captureCredentialGuard: () => credentialService.captureRecoveryGuard(),
     apiClient,
@@ -3093,21 +2722,10 @@ export function createLocalServices(options: {
   // 注册链上的懒工厂（如 OffPeak）会各自创建 tasks-index sqlite repo；先收集到本数组，
   // services 集合建好后在 return 前统一登记进 sharedSqliteRepos 侧表
   const sqliteReposToClose: Array<{ close(): void }> = [];
-  const marketingAssets = createMarketingAssetRegistry({
-    allowLoopback: ZCODE_ENV === "test" || process.env.NODE_ENV === "development",
-  });
+  // Pi Zero P1：营销投放、云端内容、飞书/微信机器人、闲时任务与加速卡均切换为零开销 disabled 实现，
+  // 彻底停用后台轮询、数据库建表与飞书 SDK 依赖，同时保持旧 RPC 频道签名不超时。
   const services = new ServiceCollection()
-    .register(
-      IMarketingTouchService,
-      createMarketingTouchService({
-        apiClient,
-        getToken: () => credentialService.load("zcodejwttoken"),
-        getDeviceMid: () => options?.agentTelemetry?.getDeviceMid?.(),
-        baseUrl: buildRuntimeZCodeApiUrl(process.env, "/"),
-        appVersion: ZCODE_VERSION,
-        onSnapshot: (snapshot) => marketingAssets.accept(snapshot),
-      }),
-    )
+    .register(IMarketingTouchService, createDisabledMarketingTouchService())
     .register(
       IVoiceInputService,
       createVoiceInputService({
@@ -3119,13 +2737,7 @@ export function createLocalServices(options: {
     )
     .register(IFileService, fileService)
     .register(IMediaPreviewService, mediaPreviewService)
-    .register(
-      ICloudContentService,
-      createCloudContentService({
-        publishedAssets: marketingAssets,
-        cacheRoot: join(getContentAppConfigDir(), "cache", "content-bundles", randomUUID()),
-      }),
-    )
+    .register(ICloudContentService, createDisabledCloudContentService())
     .register(IGitService, gitService)
     .register(IManagedWorktreeService, managedWorktreeService)
     .register(IGitCheckpointService, gitCheckpointService)
@@ -3161,26 +2773,7 @@ export function createLocalServices(options: {
     .register(ICuaPermissionService, cuaPermissionService)
     .register(ICuaPipSessionService, cuaPipSessionService)
     .register(IConversationShareService, conversationShareService)
-    .register(
-      IBotsService,
-      createBotsService({
-        repo: botsRepo,
-        projectService,
-        remoteProjectService,
-        ownerHostId: options?.projectStorageHostId ?? "local",
-        credentialService,
-        zcodeTaskService,
-        broadcastService,
-        settingService,
-        modelSelectionService: providerRuntime.modelSelection,
-        remoteWorkspaceService: botRemoteWorkspaceService
-          ? { ...botRemoteWorkspaceService, resolveWorkspace: options?.resolveBotRemoteWorkspace }
-          : undefined,
-        // 远端与本地 Bot 都读取所属 Environment 的 Model Selection View。
-        // 远端启动期不再轮询旧 Preset，避免重新制造一套模型候选事实。
-        runStartupBackgroundTasks: !isDesktopAttachedRemote,
-      }),
-    )
+    .register(IBotsService, createDisabledBotsService())
     .register(IFileWatcherService, createFileWatcherService())
     .register(IOAuthService, oauthService)
     .register(ISourceServerWorkspaceService, sourceServerWorkspaceService)
@@ -3208,192 +2801,8 @@ export function createLocalServices(options: {
       }),
     )
     .register(IClientScenesService, createClientScenesService({ apiClient }))
-    .register(
-      IOffPeakTaskService,
-      (() => {
-        // 闲时任务编排服务（与 automation 服务面独立）：
-        // 单例属主在本集合，renderer 经 ProxyChannel 直连，host 派发经 getOptional 取同一实例。
-        const offPeakLogger = createServiceLogger("off-peak");
-        const resolveCredentials = () => resolveOffPeakCredentials(offPeakCredentialResolverDeps);
-        const originResolver = createOffPeakOriginResolver({
-          logger: offPeakLogger,
-          resolveUpstream: () => resolveOffPeakMockUpstream(offPeakCredentialResolverDeps),
-        });
-        const offPeakTaskRepo = new OffPeakTaskRepo();
-        // OffPeakTaskRepo 也持有 tasks-index.sqlite 连接；收集到链前数组，services 建好后统一登记
-        // （工厂在注册链求值期执行，此时 services 常量尚未初始化，不能直接引用）
-        sqliteReposToClose.push(offPeakTaskRepo);
-        const offPeakTaskService = new OffPeakTaskService({
-          prepareProjectExecution,
-          repo: offPeakTaskRepo,
-          client: createOffPeakServerClient({
-            resolveOrigin: originResolver.resolveOrigin,
-            resolveCredentials,
-            logger: offPeakLogger,
-            resolveClientLanguage: options?.resolveClientLanguage,
-          }),
-          resolveCodingPlanSupport: () =>
-            resolveOffPeakCodingPlanSupport(offPeakCredentialResolverDeps),
-          resolveTelemetryProviderName: async () =>
-            resolveSafeTelemetryHostname(await originResolver.resolveOrigin()),
-          resolveModelSelection: async (input) => {
-            await providerRuntime.start();
-            const support = await resolveOffPeakCodingPlanSupport(offPeakCredentialResolverDeps);
-            const providerId = support.supported
-              ? OFF_PEAK_PROVIDER_IDS[support.providerFamily]
-              : undefined;
-            const provider = providerId
-              ? providerRuntime.registryService
-                  .getView()
-                  .providers.find((candidate) => candidate.providerId === providerId)
-              : undefined;
-            const modelId = input.modelId ?? provider?.models[0]?.modelId;
-            if (!provider || !modelId) {
-              return {
-                ok: false as const,
-                validation: {
-                  ok: false as const,
-                  code: "provider-not-found" as const,
-                  providerId: OFF_PEAK_PROVIDER_IDS.zai,
-                },
-              };
-            }
-            // 旧行没有 Provider 身份；只能复用当前账号凭据链已裁定的 Account Family，
-            // 不能靠 Registry/JSON 顺序在 Z.ai 与 BigModel 间猜测。
-            const selection = {
-              providerId: provider.providerId,
-              modelId,
-              ...(input.reasoningLevel
-                ? { options: { reasoningLevel: input.reasoningLevel } }
-                : {}),
-            };
-            const validation = providerRuntime.registryService.validateSelection(selection);
-            return validation.ok
-              ? { ok: true as const, selection }
-              : { ok: false as const, validation };
-          },
-          logger: offPeakLogger,
-          requestSchedulerWake: options?.onOffPeakSchedulerWakeRequested,
-          stopRunningTask: async (params) => {
-            await zcodeTaskService.stopGeneration({
-              taskId: params.conversationId,
-              workspacePath: params.workspacePath,
-              ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
-            });
-          },
-          onDispose: () => {
-            void originResolver.close().catch(() => undefined);
-          },
-        });
-        offPeakTaskService.startSync();
-        // 回写前向引用，供 zcodeAgentService 的 offPeak/create、offPeak/list 协议 handler 调用。
-        offPeakTaskServiceForAgent = offPeakTaskService;
-        return offPeakTaskService;
-      })(),
-    )
-    .register(
-      IHighspeedCardService,
-      (() => {
-        const origin = resolveRuntimeZCodeEndpointOrigin(process.env);
-        const rawMockScenario = process.env.ZCODE_HIGHSPEED_MOCK_SCENARIO;
-        const mockScenarios = new Set<HighspeedMockScenario>([
-          "hit-fast",
-          "miss",
-          "hit-after-timeout",
-          "hit-invalid-model",
-          "hit-queue-edit",
-          "existing-foreign-task-card",
-          "expired-card",
-        ]);
-        const mockScenario = mockScenarios.has(rawMockScenario as HighspeedMockScenario)
-          ? (rawMockScenario as HighspeedMockScenario)
-          : null;
-        const ownerKeyForUser = (userId: string) =>
-          `v1:${createHash("sha256").update(userId).digest("hex")}`;
-        const resolveHealthyIdentity = async () => {
-          const identity = await oauthCredentialRepo.loadIdentityMaterial();
-          return identity
-            ? {
-                ownerKey: ownerKeyForUser(identity.zcodeUserId),
-                sessionScope: JSON.stringify(identity),
-                zcodeJwt: identity.zcodeJwtToken,
-              }
-            : null;
-        };
-        const transport = mockScenario
-          ? createHighspeedMockTransport({ scenario: mockScenario })
-          : createHighspeedHttpTransport({
-              drawUrl: `${origin}/api/v1/highspeed/draw`,
-              healthyBaseUrl: `${origin}/api/v1/highspeed/`,
-              logger: createServiceLogger("highspeed"),
-              drawHeaders: async () => {
-                const credentials = await resolveOffPeakCredentials(offPeakCredentialResolverDeps, {
-                  allowMockCredentials: false,
-                });
-                return buildHighspeedCodingPlanAuthHeaders({
-                  zcodeJwt: credentials.jwt,
-                  codingPlanAuthorization: credentials.codingPlanAuthorization,
-                  targetType:
-                    credentials.organizationId && credentials.projectId ? "TEAM" : "PERSONAL",
-                  ...(credentials.organizationId
-                    ? { organizationId: credentials.organizationId }
-                    : {}),
-                  ...(credentials.projectId ? { projectId: credentials.projectId } : {}),
-                });
-              },
-              healthyHeaders: async () => {
-                throw new Error("highspeed healthy requires captured identity");
-              },
-            });
-        return new HighspeedCardService({
-          transport,
-          resolveHealthyIdentity,
-          // 普通 mock 只验证抽卡 UI，不依赖隐藏执行 Provider；目录外模型与队列编辑场景
-          // 必须走真实 Highspeed execution Selection，才能覆盖创建期退回和队列模型隔离。
-          inferenceMode:
-            mockScenario &&
-            mockScenario !== "hit-invalid-model" &&
-            mockScenario !== "hit-queue-edit"
-              ? "session-default"
-              : "highspeed",
-          // 规则 11：draw 只对 Coding Plan 用户开放；mock 场景放行以便本地验证。
-          resolveCodingPlanSupported: mockScenario
-            ? async () => true
-            : async () =>
-                (await resolveOffPeakCodingPlanSupport(offPeakCredentialResolverDeps)).supported,
-          // 规则 14：会话模型必须属于所选 Coding Plan Provider 的模型目录（Built-in Provider
-          // Config 投影）才发起新 draw；mock 场景放行以便本地验证。
-          resolveModelCovered: mockScenario
-            ? async () => true
-            : async (providerId, modelId) => {
-                const view = await providerRuntime.modelSelection.getView();
-                const provider = view.providers.find((item) => item.providerId === providerId);
-                return provider?.models.some((model) => model.modelId === modelId) ?? false;
-              },
-          // 加速推理与 draw 走同一 highspeed 网关、同一 Coding Plan 双 JWT 契约：必须携带
-          // zcode JWT + Coding Plan 业务 JWT + Team 身份头。此前只发 zcode JWT + 卡 ID，网关
-          // 无法校验 Coding Plan 权益，返回 401 auth_failed。与 draw 头复用同一次 selected
-          // connection 解析，避免把 ZAI 身份的卡打到 BigModel 加速 Provider。
-          resolveInferenceAuth: async () => {
-            const credentials = await resolveOffPeakCredentials(offPeakCredentialResolverDeps, {
-              allowMockCredentials: false,
-            });
-            return {
-              zcodeJwt: credentials.jwt,
-              family: credentials.providerFamily,
-              accountScope: credentials.accountScope,
-              ...(credentials.zcodeUserId
-                ? { ownerKey: ownerKeyForUser(credentials.zcodeUserId) }
-                : {}),
-              codingPlanAuthorization: credentials.codingPlanAuthorization,
-              targetType: credentials.organizationId && credentials.projectId ? "TEAM" : "PERSONAL",
-              ...(credentials.organizationId ? { organizationId: credentials.organizationId } : {}),
-              ...(credentials.projectId ? { projectId: credentials.projectId } : {}),
-            };
-          },
-        });
-      })(),
-    )
+    .register(IOffPeakTaskService, createDisabledOffPeakTaskService())
+    .register(IHighspeedCardService, createDisabledHighspeedCardService())
     .register(ISkillsService, skillsService)
     .register(ISkillSyncService, createSkillSyncService())
     .register(IMcpSyncService, mcpSyncService)
@@ -3803,9 +3212,3 @@ export async function createServerHostServices(options: {
 
 export { scopeConversationShareServiceForAttachment } from "./conversation-share/conversationShareConnectionScope.js";
 export { localRuntimeNetworkCapture } from "./zcode-agent/localRuntimeNetworkCapture.js";
-
-/** 只下发可打印 ASCII 的界面语言；缺失时不写该键，Agent 回落自身 Intl。 */
-function buildAgentClientLanguageEnv(locale: string | undefined): Record<string, string> {
-  const value = locale?.trim();
-  return value && /^[\x20-\x7e]+$/.test(value) ? { [ZCODE_CLIENT_LANGUAGE_ENV]: value } : {};
-}
