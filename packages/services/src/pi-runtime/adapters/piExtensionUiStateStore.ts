@@ -1,8 +1,9 @@
 /**
- * Pi 扩展非阻塞 UI 状态注册表（`setStatus` / `setWidget` / `notify`），按 sessionId 隔离。
- * 自动清洗终端 ANSI 转义序列，供桌面端在输入框右上角实时展示 Supermemory 召回、插件开关等状态。
+ * Pi 扩展非阻塞 UI 状态注册表（`setStatus` / `setWidget` / `notify` / `set_editor_text`），按 sessionId 隔离。
+ * 自动清洗终端 ANSI 转义序列，供桌面端在输入框右上角实时展示 Supermemory 召回、插件开关、通知与草稿预填。
  */
 import type {
+  PiExtensionEditorTextCommand,
   PiExtensionNotificationEntry,
   PiExtensionStatusEntry,
   PiExtensionWidgetEntry,
@@ -24,10 +25,12 @@ interface MutableSessionExtensionUi {
   readonly statuses: Map<string, PiExtensionStatusEntry>;
   readonly widgets: Map<string, PiExtensionWidgetEntry>;
   lastNotification?: PiExtensionNotificationEntry | undefined;
+  pendingEditorText?: PiExtensionEditorTextCommand | undefined;
 }
 
 const sessionUiMap = new Map<string, MutableSessionExtensionUi>();
 const listeners = new Set<(sessionId: string) => void>();
+let nextExtensionUiEventSeq = 1;
 
 function notifyListeners(sessionId: string): void {
   for (const listener of listeners) {
@@ -98,11 +101,28 @@ export function applyPiExtensionUiEvent(
   if (event.method === "notify") {
     const message = typeof event.message === "string" ? stripAnsiSequences(event.message) : "";
     if (!message) return false;
+    const seq = nextExtensionUiEventSeq++;
     const bucket = getOrCreateBucket(sessionId);
     bucket.lastNotification = {
-      id: event.id || `notify_${nowMs}`,
+      id: event.id || `notify_${seq}_${nowMs}`,
+      seq,
       message,
       notifyType: event.notifyType ?? "info",
+      at: nowMs,
+    };
+    notifyListeners(sessionId);
+    return true;
+  }
+
+  if (event.method === "set_editor_text") {
+    if (typeof event.text !== "string") return false;
+    const seq = nextExtensionUiEventSeq++;
+    const bucket = getOrCreateBucket(sessionId);
+    // 保留扩展传入的换行与缩进，仅移除终端 ANSI 转义序列；允许空字符串清空编辑器。
+    bucket.pendingEditorText = {
+      id: event.id || `editor_${seq}_${nowMs}`,
+      seq,
+      text: event.text.replace(ANSI_ESCAPE_RE, ""),
       at: nowMs,
     };
     notifyListeners(sessionId);
@@ -128,6 +148,7 @@ export function getPiSessionExtensionUiSnapshot(sessionId: string): PiSessionExt
     statuses: Array.from(bucket.statuses.values()),
     widgets: Array.from(bucket.widgets.values()),
     ...(bucket.lastNotification ? { lastNotification: bucket.lastNotification } : {}),
+    ...(bucket.pendingEditorText ? { pendingEditorText: bucket.pendingEditorText } : {}),
   };
 }
 

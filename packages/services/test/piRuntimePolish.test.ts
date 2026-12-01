@@ -2,10 +2,27 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PROTOCOL_V4_LIMITS } from "@zcode/shared/zcode-protocol-v4";
+import {
+  PROTOCOL_V4_LIMITS,
+  parseCommandEnvelope,
+  type CommandEnvelope,
+} from "@zcode/shared/zcode-protocol-v4";
+import { createPiConfigService } from "#src/pi-config/adapters/piConfigService.js";
+import type { PiAgentService } from "#src/pi-runtime/contract.js";
+import {
+  applyPiExtensionUiEvent,
+  clearPiSessionExtensionUiState,
+  getPiSessionExtensionUiSnapshot,
+  subscribePiExtensionUiState,
+} from "#src/pi-runtime/adapters/piExtensionUiStateStore.js";
 import { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
 import { hydratePiClientInitialState } from "#src/pi-runtime/adapters/piModelSync.js";
 import type { PiRpcClient } from "#src/pi-runtime/adapters/piRpcClient.js";
+import {
+  dispatchPiAuxCommand,
+  type PiSessionCommandHost,
+} from "#src/pi-runtime/adapters/piSessionCommands.js";
+import { applyPiLiveSessionSettingsPatch } from "#src/pi-runtime/adapters/piSessionHydration.js";
 import {
   PiSessionIndexScanner,
   encodePiSessionBucketDir,
@@ -376,5 +393,261 @@ describe("Pi runtime streaming & performance polish", () => {
     });
     const fallbackRecords = await freshScanner.scanWorkspace(customBucketWs, customBucketWs);
     expect(fallbackRecords.map((r) => r.sessionId)).toEqual(["sess-fallback"]);
+  });
+
+  it("forwards /compact customInstructions to client.compact and rejects compact while a turn is running", async () => {
+    const projector = createProjector("sess-compact-1");
+    const compactMock = vi.fn().mockResolvedValue({ summary: "ok" });
+    const fakeClient = { compact: compactMock } as unknown as PiRpcClient;
+    const ensureClient = vi.fn().mockResolvedValue(fakeClient);
+    const host = {
+      sessionId: "sess-compact-1",
+      projector,
+      ensureClient,
+      getLiveClient: () => fakeClient,
+      broadcastCommit: vi.fn(),
+    } as unknown as PiSessionCommandHost;
+
+    // 1. 协议校验允许 compact 携带可选 instructions，并原样透传给 client.compact。
+    const parsed = parseCommandEnvelope({
+      commandId: "cmd-compact-1",
+      clientId: "client-1",
+      sessionId: "sess-compact-1",
+      type: "compact",
+      payload: { instructions: "  Keep auth decisions and API schema  " },
+      issuedAt: 1_000,
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const ackWithInstructions = await dispatchPiAuxCommand(host, parsed.envelope);
+    expect(ackWithInstructions.status).toBe("accepted");
+    expect(compactMock).toHaveBeenCalledWith("Keep auth decisions and API schema");
+
+    // 2. 仅空白 instructions 按无自定义指令处理。
+    compactMock.mockClear();
+    const blankEnvelope: CommandEnvelope = {
+      commandId: "cmd-compact-2",
+      clientId: "client-1",
+      sessionId: "sess-compact-1",
+      type: "compact",
+      payload: { instructions: "   " },
+      issuedAt: 1_001,
+    };
+    const ackBlank = await dispatchPiAuxCommand(host, blankEnvelope);
+    expect(ackBlank.status).toBe("accepted");
+    expect(compactMock).toHaveBeenCalledWith(undefined);
+
+    // 3. 回合运行中触发 compact 必须返回 guard.session.busy，不得在流式期间误调 client.compact。
+    compactMock.mockClear();
+    ensureClient.mockClear();
+    projector.beginUserTurn({
+      commandId: "cmd-running-turn",
+      clientId: "client-1",
+      text: "working...",
+      nowMs: 5_000,
+    });
+    const busyAck = await dispatchPiAuxCommand(host, {
+      commandId: "cmd-compact-busy",
+      clientId: "client-1",
+      sessionId: "sess-compact-1",
+      type: "compact",
+      payload: { instructions: "focus on tests" },
+      issuedAt: 5_001,
+    });
+    expect(busyAck.status).toBe("rejected");
+    expect(busyAck.reasonCode).toBe("guard.session.busy");
+    expect(ensureClient).not.toHaveBeenCalled();
+    expect(compactMock).not.toHaveBeenCalled();
+  });
+
+  it("projects ctx.ui.notify and set_editor_text in piExtensionUiStateStore with monotonic seq without creating blocking interactions", () => {
+    const sessionId = "sess-ext-ui-1";
+    cleanups.push(() => clearPiSessionExtensionUiState(sessionId));
+
+    const notifiedSessions: string[] = [];
+    const unsubscribe = subscribePiExtensionUiState((sid) => notifiedSessions.push(sid));
+    cleanups.push(unsubscribe);
+
+    const changedNotify1 = applyPiExtensionUiEvent(
+      sessionId,
+      {
+        type: "extension_ui_request",
+        id: "n-1",
+        method: "notify",
+        message: "\u001b[32mSaved checkpoint\u001b[0m",
+        notifyType: "warning",
+      },
+      1_000,
+    );
+    expect(changedNotify1).toBe(true);
+    const snap1 = getPiSessionExtensionUiSnapshot(sessionId);
+    expect(snap1.lastNotification?.message).toBe("Saved checkpoint");
+    expect(snap1.lastNotification?.notifyType).toBe("warning");
+    expect(snap1.lastNotification?.seq).toBeGreaterThan(0);
+
+    const changedEditor1 = applyPiExtensionUiEvent(
+      sessionId,
+      {
+        type: "extension_ui_request",
+        id: "ed-1",
+        method: "set_editor_text",
+        text: "\u001b[36mReview:\u001b[0m\n  - check edge cases",
+      },
+      1_001,
+    );
+    expect(changedEditor1).toBe(true);
+    const snap2 = getPiSessionExtensionUiSnapshot(sessionId);
+    expect(snap2.pendingEditorText?.text).toBe("Review:\n  - check edge cases");
+    expect(snap2.pendingEditorText!.seq).toBeGreaterThan(snap1.lastNotification!.seq);
+
+    // 允许空字符串清空编辑器，且 seq 严格单调递增。
+    const changedEditorClear = applyPiExtensionUiEvent(
+      sessionId,
+      {
+        type: "extension_ui_request",
+        id: "ed-2",
+        method: "set_editor_text",
+        text: "",
+      },
+      1_002,
+    );
+    expect(changedEditorClear).toBe(true);
+    const snap3 = getPiSessionExtensionUiSnapshot(sessionId);
+    expect(snap3.pendingEditorText?.text).toBe("");
+    expect(snap3.pendingEditorText!.seq).toBeGreaterThan(snap2.pendingEditorText!.seq);
+    expect(notifiedSessions.filter((id) => id === sessionId)).toHaveLength(3);
+
+    // 流式归约器不会为 notify / set_editor_text 生成阻塞交互弹窗。
+    const projector = createProjector(sessionId);
+    expect(
+      projector.applyPiEvent(
+        {
+          type: "extension_ui_request",
+          id: "ed-3",
+          method: "set_editor_text",
+          text: "prefill text",
+        },
+        1_003,
+      ),
+    ).toBeNull();
+    expect(
+      projector.applyPiEvent(
+        {
+          type: "extension_ui_request",
+          id: "n-2",
+          method: "notify",
+          message: "hello",
+          notifyType: "info",
+        },
+        1_004,
+      ),
+    ).toBeNull();
+    expect(projector.getSnapshot().pendingInteractions).toHaveLength(0);
+  });
+
+  it("propagates compaction.enabled, steeringMode, and followUpMode live to active Pi RPC sessions", async () => {
+    const setAutoCompaction1 = vi.fn().mockResolvedValue(undefined);
+    const setSteeringMode1 = vi.fn().mockResolvedValue(undefined);
+    const setFollowUpMode1 = vi.fn().mockResolvedValue(undefined);
+    const setAutoCompaction2 = vi.fn().mockRejectedValue(new Error("transient ipc error"));
+    const setSteeringMode2 = vi.fn().mockResolvedValue(undefined);
+    const setFollowUpMode2 = vi.fn().mockResolvedValue(undefined);
+    const deadSetAutoCompaction = vi.fn().mockResolvedValue(undefined);
+
+    const syncedCount = await applyPiLiveSessionSettingsPatch(
+      [
+        {
+          alive: true,
+          setAutoCompaction: setAutoCompaction1,
+          setSteeringMode: setSteeringMode1,
+          setFollowUpMode: setFollowUpMode1,
+        },
+        {
+          alive: true,
+          setAutoCompaction: setAutoCompaction2,
+          setSteeringMode: setSteeringMode2,
+          setFollowUpMode: setFollowUpMode2,
+        },
+        {
+          alive: false,
+          setAutoCompaction: deadSetAutoCompaction,
+          setSteeringMode: vi.fn().mockResolvedValue(undefined),
+          setFollowUpMode: vi.fn().mockResolvedValue(undefined),
+        },
+      ],
+      { autoCompaction: false, steeringMode: "all", followUpMode: "one-at-a-time" },
+    );
+
+    expect(syncedCount).toBe(2);
+    expect(setAutoCompaction1).toHaveBeenCalledWith(false);
+    expect(setSteeringMode1).toHaveBeenCalledWith("all");
+    expect(setFollowUpMode1).toHaveBeenCalledWith("one-at-a-time");
+    expect(setAutoCompaction2).toHaveBeenCalledWith(false);
+    expect(setSteeringMode2).toHaveBeenCalledWith("all");
+    expect(setFollowUpMode2).toHaveBeenCalledWith("one-at-a-time");
+    expect(deadSetAutoCompaction).not.toHaveBeenCalled();
+
+    // 通过 piConfigService.mutateSettings 写入或重置设置时，非阻塞同步给 agentService.syncLiveSessionSettings。
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "pi-live-settings-sync-"));
+    cleanups.push(() => rm(sandbox, { recursive: true, force: true }));
+    const agentDir = path.join(sandbox, "agent");
+    const projectWs = path.join(sandbox, "project");
+    await mkdir(projectWs, { recursive: true });
+
+    const syncLiveSessionSettings = vi.fn().mockResolvedValue(1);
+    const configService = createPiConfigService({
+      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+      agentService: { syncLiveSessionSettings } as unknown as PiAgentService,
+    });
+    cleanups.push(() => configService.dispose());
+
+    await configService.mutateSettings({
+      op: "set",
+      key: "compaction.enabled",
+      valueJson: "false",
+      scope: "global",
+    });
+    expect(syncLiveSessionSettings).toHaveBeenCalledWith({ autoCompaction: false }, undefined);
+
+    syncLiveSessionSettings.mockClear();
+    await configService.mutateSettings({
+      op: "set",
+      key: "steeringMode",
+      valueJson: '"all"',
+      scope: "project",
+      workspacePath: projectWs,
+    });
+    expect(syncLiveSessionSettings).toHaveBeenCalledWith(
+      { steeringMode: "all" },
+      { workspacePath: projectWs },
+    );
+
+    syncLiveSessionSettings.mockClear();
+    await configService.mutateSettings({
+      op: "set",
+      key: "followUpMode",
+      valueJson: '"all"',
+      scope: "global",
+    });
+    expect(syncLiveSessionSettings).toHaveBeenCalledWith({ followUpMode: "all" }, undefined);
+
+    syncLiveSessionSettings.mockClear();
+    await configService.mutateSettings({
+      op: "reset",
+      key: "compaction.enabled",
+      scope: "global",
+    });
+    expect(syncLiveSessionSettings).toHaveBeenCalledWith({ autoCompaction: true }, undefined);
+
+    // 无关配置项不触发实时会话同步。
+    syncLiveSessionSettings.mockClear();
+    await configService.mutateSettings({
+      op: "set",
+      key: "compaction.reserveTokens",
+      valueJson: "8192",
+      scope: "global",
+    });
+    expect(syncLiveSessionSettings).not.toHaveBeenCalled();
   });
 });

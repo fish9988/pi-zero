@@ -572,5 +572,9 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
     async applyExternalSessionTitle(workspacePath, sessionId, title) {
       return hub.applyExternalSessionTitle({ workspacePath }, sessionId, title);
     },
+
+    async syncLiveSessionSettings(patch, syncOptions) {
+      return hub.syncLiveSessionSettings(patch, syncOptions);
+    },
   };
 }

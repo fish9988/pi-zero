@@ -1,6 +1,8 @@
 export type V4VisibleSlashCommand =
   | {
       kind: "compact";
+      /** `/compact <customInstructions>` 可选自定义压缩指令。 */
+      instructions?: string;
       displayText: string;
     }
   | {
@@ -57,7 +59,10 @@ export function parseV4VisibleSlashCommand(
   }
 
   if (commandName === "compact" || commandName === "compress") {
-    return { kind: "compact", displayText };
+    // Bugfix: 保留 `/compact <customInstructions>` 参数，避免前端解析层静默丢弃用户压缩指令。
+    return args
+      ? { kind: "compact", instructions: args, displayText }
+      : { kind: "compact", displayText };
   }
   if (commandName !== "goal" && commandName !== "target") {
     return null;

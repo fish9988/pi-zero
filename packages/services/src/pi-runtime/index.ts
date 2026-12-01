@@ -32,6 +32,7 @@ export type {
   PiImageContent,
   PiLaunch,
   PiLiveProcessCandidate,
+  PiLiveSessionSettingsPatch,
   PiModelCatalogOptions,
   PiModelCatalogSnapshot,
   PiModelInfo,

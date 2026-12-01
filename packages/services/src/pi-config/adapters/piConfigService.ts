@@ -9,7 +9,7 @@ import {
   type PiConfigChangeEvent,
   type PiSlashCommandDef,
 } from "@zcode/shared/pi-config";
-import type { PiAgentService } from "#src/pi-runtime/contract.js";
+import type { PiAgentService, PiLiveSessionSettingsPatch } from "#src/pi-runtime/contract.js";
 import {
   discoverPi,
   getPiSessionExtensionUiSnapshot,
@@ -60,6 +60,22 @@ import {
 
 const SLASH_CACHE_TTL_MS = 15_000;
 
+function buildLiveSessionSettingsPatch(
+  key: string,
+  value: unknown,
+): PiLiveSessionSettingsPatch | null {
+  if (key === "compaction.enabled" && typeof value === "boolean") {
+    return { autoCompaction: value };
+  }
+  if (key === "steeringMode" && (value === "all" || value === "one-at-a-time")) {
+    return { steeringMode: value };
+  }
+  if (key === "followUpMode" && (value === "all" || value === "one-at-a-time")) {
+    return { followUpMode: value };
+  }
+  return null;
+}
+
 export interface CreatePiConfigServiceOptions {
   readonly catalog?: PiModelCatalog | null | undefined;
   readonly agentService?: PiAgentService | undefined;
@@ -92,6 +108,24 @@ export function createPiConfigService(
   const refreshCatalogQuietly = (): void => {
     if (!options.catalog || disposed) return;
     void options.catalog.refresh().catch(() => undefined);
+  };
+  const syncLiveSettingsQuietly = (
+    key: string,
+    write: { readonly value: unknown; readonly overriddenBy?: "project" | undefined },
+    scope?: "global" | "project",
+    workspacePath?: string,
+  ): void => {
+    if (disposed || !options.agentService?.syncLiveSessionSettings) return;
+    // 全局写入被当前项目覆写时，避免用项目覆写值反向广播到其他工作区。
+    if (scope !== "project" && write.overriddenBy === "project") return;
+    const patch = buildLiveSessionSettingsPatch(key, write.value);
+    if (!patch) return;
+    void options.agentService
+      .syncLiveSessionSettings(
+        patch,
+        scope === "project" && workspacePath?.trim() ? { workspacePath } : undefined,
+      )
+      .catch(() => undefined);
   };
 
   const buildLoginCommand = async () => {
@@ -156,6 +190,7 @@ export function createPiConfigService(
             workspacePath: op.workspacePath,
           });
           emitChange("settings");
+          syncLiveSettingsQuietly(op.key, write, op.scope, op.workspacePath);
           if (
             op.key === "defaultProvider" ||
             op.key === "defaultModel" ||
@@ -173,6 +208,7 @@ export function createPiConfigService(
             workspacePath: op.workspacePath,
           });
           emitChange("settings");
+          syncLiveSettingsQuietly(op.key, write, op.scope, op.workspacePath);
           return { op: "reset", write };
         }
         case "setModelDefaults": {

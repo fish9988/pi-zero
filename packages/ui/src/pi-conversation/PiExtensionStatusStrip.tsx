@@ -1,29 +1,38 @@
 /**
  * Pi 扩展状态与小组件贴合条（贴于输入框右上角外沿）：
- * - 承接 Pi RPC `extension_ui_request` 的 `setStatus` / `setWidget` / `notify`；
- * - 展示 Supermemory 召回计数、扩展开关状态等 TUI 独立信息；
+ * - 承接 Pi RPC `extension_ui_request` 的 `setStatus` / `setWidget` / `notify` / `set_editor_text`；
+ * - 展示 Supermemory 召回计数、扩展开关状态等 TUI 独立信息，并把 `notify` 转发为 Toast、`set_editor_text` 预填至输入框；
  * - 无状态时渲染 null（0 占位高度），超出 3 条或包含多行 widget 时收敛至轻量 Popover。
  */
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { PiSessionExtensionUiSnapshot } from "@zcode/shared/pi-config";
 import { Layers, Sparkles } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.js";
+import { toast } from "@/components/ui/toast.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { useOptionalServices } from "@/hooks/useServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 
 const MAX_INLINE_STATUS_PILLS = 3;
 
+// 按 sessionId 记录已消费的单调序号，防止重渲染或切回会话时重复弹 Toast 或覆盖用户已编辑草稿。
+const handledNotificationSeqBySession = new Map<string, number>();
+const handledEditorTextSeqBySession = new Map<string, number>();
+
 export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
   sessionId,
+  onSetEditorText,
 }: {
   sessionId: string | null | undefined;
+  onSetEditorText?: (text: string) => void;
 }) {
   const service = useOptionalServices()?.piConfigService ?? null;
   const { locale } = useZCodeIntl();
   const isZh = locale.toLowerCase().startsWith("zh");
   const tr = (zh: string, en: string) => (isZh ? zh : en);
   const [state, setState] = useState<PiSessionExtensionUiSnapshot | null>(null);
+  const onSetEditorTextRef = useRef(onSetEditorText);
+  onSetEditorTextRef.current = onSetEditorText;
 
   const fetchState = useCallback(async () => {
     if (!service || !sessionId) {
@@ -52,6 +61,36 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
       sub.dispose();
     };
   }, [fetchState, service, sessionId]);
+
+  const lastNotification = state?.lastNotification;
+  useEffect(() => {
+    if (!sessionId || !lastNotification) return;
+    const seqKey = lastNotification.seq ?? lastNotification.at;
+    if ((handledNotificationSeqBySession.get(sessionId) ?? -1) >= seqKey) return;
+    handledNotificationSeqBySession.set(sessionId, seqKey);
+    const variant = lastNotification.notifyType === "info" ? "info" : "warning";
+    const durationMs =
+      lastNotification.notifyType === "error"
+        ? 5_000
+        : lastNotification.notifyType === "warning"
+          ? 4_000
+          : 3_500;
+    toast(lastNotification.message, {
+      variant,
+      durationMs,
+      dedupeKey: `pi-ext-notify:${sessionId}:${lastNotification.id}:${seqKey}`,
+    });
+  }, [lastNotification, sessionId]);
+
+  const pendingEditorText = state?.pendingEditorText;
+  useEffect(() => {
+    if (!sessionId || !pendingEditorText) return;
+    const applyEditorText = onSetEditorTextRef.current;
+    if (!applyEditorText) return;
+    if ((handledEditorTextSeqBySession.get(sessionId) ?? -1) >= pendingEditorText.seq) return;
+    handledEditorTextSeqBySession.set(sessionId, pendingEditorText.seq);
+    applyEditorText(pendingEditorText.text);
+  }, [pendingEditorText, sessionId]);
 
   if (!state || (state.statuses.length === 0 && state.widgets.length === 0)) {
     return null;

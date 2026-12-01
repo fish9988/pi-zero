@@ -206,6 +206,12 @@ export interface PiDiscoveredSessionRecord {
   readonly live: boolean;
 }
 
+export interface PiLiveSessionSettingsPatch {
+  readonly autoCompaction?: boolean | undefined;
+  readonly steeringMode?: "all" | "one-at-a-time" | undefined;
+  readonly followUpMode?: "all" | "one-at-a-time" | undefined;
+}
+
 export type PiAgentService = IZCodeAgentService & {
   disposeAllAndWait(): Promise<void>;
   /** 内部协作辅助：获取会话当前绑定的 `.jsonl` 路径（若存在）。 */
@@ -226,4 +232,9 @@ export type PiAgentService = IZCodeAgentService & {
     sessionId: string,
     title: string,
   ): Promise<boolean>;
+  /** 内部协作辅助：将 compaction/steeringMode/followUpMode 实时热同步到活跃 Pi RPC 会话。 */
+  syncLiveSessionSettings?(
+    patch: PiLiveSessionSettingsPatch,
+    options?: { readonly workspacePath?: string | undefined },
+  ): Promise<number>;
 };

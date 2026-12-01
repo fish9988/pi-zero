@@ -3842,7 +3842,11 @@ export function SessionPane({
           type = "compact";
           // 旧命令丢掉 Composer 选择，摘要因此沿用旧会话模型；固定本次提交，后续改选不回写。
           if (!submission) return false;
-          payload = { modelSelection: submission.modelSelection };
+          payload = {
+            modelSelection: submission.modelSelection,
+            // Bugfix: 透传 `/compact <customInstructions>`，由 Pi 运行时转发给 `client.compact(instructions)`。
+            ...(command.instructions ? { instructions: command.instructions } : {}),
+          };
           break;
         case "sendGoalCommand":
           type = "sendGoalCommand";
@@ -3890,8 +3894,11 @@ export function SessionPane({
         );
         if (command.kind === "compact" && ack.reasonCode === "compactOperationLock") {
           toast(intl.formatMessage({ id: "chat.compact.duplicateBlocked" }));
-        } else if (command.kind === "compact" && ack.reasonCode === "activeTurn") {
-          // 兼容尚未升级的 CLI：旧端仍会返回 activeTurn，不能再次无声清空命令。
+        } else if (
+          command.kind === "compact" &&
+          (ack.reasonCode === "activeTurn" || ack.reasonCode === "guard.session.busy")
+        ) {
+          // 兼容尚未升级的 CLI（activeTurn）与 Pi 运行时忙碌守卫（guard.session.busy）：不能无声清空命令。
           toast(intl.formatMessage({ id: "chat.compact.runningBlocked" }));
         }
       } else if (command.kind === "compact" && compactExpectedToQueue) {

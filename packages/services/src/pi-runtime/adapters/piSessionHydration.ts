@@ -417,3 +417,58 @@ export function buildAllDiscoveredPiSessions(input: {
   }
   return [...bySessionId.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
+
+/** 将运行时设置补丁（best-effort、互不阻塞）下发到所有仍存活的 Pi RPC 客户端。 */
+export async function applyPiLiveSessionSettingsPatch(
+  clients: readonly Pick<
+    import("#src/pi-runtime/adapters/piRpcClient.js").PiRpcClient,
+    "alive" | "setAutoCompaction" | "setSteeringMode" | "setFollowUpMode"
+  >[],
+  patch: import("#src/pi-runtime/contract.js").PiLiveSessionSettingsPatch,
+): Promise<number> {
+  const liveClients = clients.filter((client) => client.alive);
+  if (liveClients.length === 0) return 0;
+  await Promise.allSettled(
+    liveClients.map((client) => {
+      const tasks: Promise<void>[] = [];
+      if (typeof patch.autoCompaction === "boolean") {
+        tasks.push(client.setAutoCompaction(patch.autoCompaction));
+      }
+      if (patch.steeringMode === "all" || patch.steeringMode === "one-at-a-time") {
+        tasks.push(client.setSteeringMode(patch.steeringMode));
+      }
+      if (patch.followUpMode === "all" || patch.followUpMode === "one-at-a-time") {
+        tasks.push(client.setFollowUpMode(patch.followUpMode));
+      }
+      return Promise.allSettled(tasks);
+    }),
+  );
+  return liveClients.length;
+}
+
+/** 遍历工作区桶并把 `compaction.enabled` / `steeringMode` / `followUpMode` 热同步至存活会话。 */
+export async function syncPiLiveSessionSettingsAcrossWorkspaces(input: {
+  readonly workspaces: ReadonlyMap<string, PiWorkspaceBucket>;
+  readonly patch: import("#src/pi-runtime/contract.js").PiLiveSessionSettingsPatch;
+  readonly workspacePath?: string | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}): Promise<number> {
+  const targetPathKey = input.workspacePath?.trim()
+    ? normalizeWorkspacePathKey(input.workspacePath, input.platform)
+    : null;
+  const clients: import("#src/pi-runtime/adapters/piRpcClient.js").PiRpcClient[] = [];
+  for (const bucket of input.workspaces.values()) {
+    if (bucket.disposed) continue;
+    if (
+      targetPathKey &&
+      normalizeWorkspacePathKey(bucket.workspacePath, input.platform) !== targetPathKey
+    ) {
+      continue;
+    }
+    for (const ctrl of bucket.sessions.values()) {
+      const client = ctrl.getLiveClient();
+      if (client) clients.push(client);
+    }
+  }
+  return applyPiLiveSessionSettingsPatch(clients, input.patch);
+}

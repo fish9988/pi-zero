@@ -271,8 +271,16 @@ export interface PiExtensionWidgetEntry {
 
 export interface PiExtensionNotificationEntry {
   readonly id: string;
+  readonly seq: number;
   readonly message: string;
   readonly notifyType: "info" | "warning" | "error";
+  readonly at: number;
+}
+
+export interface PiExtensionEditorTextCommand {
+  readonly id: string;
+  readonly seq: number;
+  readonly text: string;
   readonly at: number;
 }
 
@@ -281,6 +289,7 @@ export interface PiSessionExtensionUiSnapshot {
   readonly statuses: readonly PiExtensionStatusEntry[];
   readonly widgets: readonly PiExtensionWidgetEntry[];
   readonly lastNotification?: PiExtensionNotificationEntry | undefined;
+  readonly pendingEditorText?: PiExtensionEditorTextCommand | undefined;
 }
 
 export type PiSessionEcosystemAction =

@@ -220,7 +220,11 @@ export const commandPayloadSchemas = {
     .strict(),
   // compact 是输入型维护命令：idle 时立即执行，busy/held 时进入 FIFO。
   // 因为 admission 与当前 revision 无关，不走 CAS；sourceCommandId 提供幂等边界。
-  compact: z.object({ modelSelection: modelSelectionSchema.optional() }),
+  compact: z.object({
+    modelSelection: modelSelectionSchema.optional(),
+    /** `/compact <customInstructions>` 可选自定义压缩指令，供 Pi 运行时透传给 `client.compact`。 */
+    instructions: z.string().optional(),
+  }),
   // running 时对稳定 assistant row 可用。
   forkAssistant: z.object({
     target: conversationRowTargetSchema,

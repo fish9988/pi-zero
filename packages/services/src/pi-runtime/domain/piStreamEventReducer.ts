@@ -492,6 +492,16 @@ export function reducePiStreamEvent(
           ],
         };
       }
+      // 非阻塞扩展 UI 事件由 piExtensionUiStateStore 投影（含 notify / setStatus / setWidget / set_editor_text），
+      // 不进入阻塞型 PendingInteraction 队列。
+      if (
+        event.method === "notify" ||
+        event.method === "setStatus" ||
+        event.method === "setWidget" ||
+        event.method === "set_editor_text"
+      ) {
+        return null;
+      }
       const mapped = mapPiExtensionUiRequestToInteraction(
         event,
         nowMs,

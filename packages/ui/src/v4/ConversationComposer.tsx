@@ -2003,6 +2003,24 @@ function ConversationComposerImpl({
     [scheduleDraftPersist, updateText],
   );
 
+  // 承接 Pi 扩展 `set_editor_text` RPC 指令，将文本写入当前编辑器并落盘草稿。
+  const handlePiExtensionSetEditorText = useCallback(
+    (nextText: string) => {
+      const api = inputApiRef.current;
+      if (api) {
+        if (nextText) {
+          api.setText(nextText);
+        } else {
+          api.clear();
+        }
+      }
+      updateText(nextText);
+      scheduleDraftPersist();
+      requestComposerFocus();
+    },
+    [requestComposerFocus, scheduleDraftPersist, updateText],
+  );
+
   const handleEditorFocus = useCallback(() => {
     conversationTelemetry?.recordComposerFocus();
     // 程序性聚焦不算「点击输入框」；标记一次性消费，之后的手动 focus 照常上报。
@@ -2953,7 +2971,10 @@ function ConversationComposerImpl({
           ) : null}
         </div>
       ) : null}
-      <PiExtensionStatusStrip sessionId={sessionId} />
+      <PiExtensionStatusStrip
+        sessionId={sessionId}
+        onSetEditorText={handlePiExtensionSetEditorText}
+      />
       <div
         data-composer-element-screenshots={hiddenElementScreenshotsMarker || undefined}
         data-highspeed-composer={highspeedCard ? "true" : undefined}

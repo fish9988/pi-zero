@@ -19,6 +19,7 @@ import type {
 import type {
   PiDiscoveredSessionRecord,
   PiIdleProcessPolicyOptions,
+  PiLiveSessionSettingsPatch,
 } from "#src/pi-runtime/contract.js";
 import {
   createPiWorkspaceIdleReaper,
@@ -55,6 +56,7 @@ import {
   loadHydratedPiSessionFromDisk,
   mergePublishedSessionSummaries,
   reloadRewoundPiSessionFromDisk,
+  syncPiLiveSessionSettingsAcrossWorkspaces,
   type PiWorkspaceBucket,
 } from "#src/pi-runtime/adapters/piSessionHydration.js";
 import { PiSessionIndexScanner } from "#src/pi-runtime/adapters/piSessionIndexScanner.js";
@@ -543,6 +545,19 @@ export class PiWorkspaceHub {
       }
     }
     return null;
+  }
+
+  /** 将 `compaction.enabled` / `steeringMode` / `followUpMode` 热同步至全部（或指定工作区）活跃会话。 */
+  async syncLiveSessionSettings(
+    patch: PiLiveSessionSettingsPatch,
+    options?: { readonly workspacePath?: string | undefined },
+  ): Promise<number> {
+    return syncPiLiveSessionSettingsAcrossWorkspaces({
+      workspaces: this.workspaces,
+      patch,
+      workspacePath: options?.workspacePath,
+      platform: this.platform,
+    });
   }
 
   async listAllPiSessions(): Promise<PiDiscoveredSessionRecord[]> {

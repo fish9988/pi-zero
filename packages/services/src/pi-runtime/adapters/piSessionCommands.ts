@@ -630,10 +630,23 @@ export async function dispatchPiAuxCommand(
     case "deleteSession":
       return host.handleDeleteSession(envelope.commandId);
 
-    case "compact":
+    case "compact": {
+      // Bugfix: 运行中直接调用 client.compact() 会与活跃回合竞争并破坏流式态；
+      // 与 piSnapshotFactory.availability.compact 对齐，忙碌时返回明确拒绝码。
+      if (isSessionRunningPhase(projector.getSnapshot().control.phase)) {
+        return createCommandAck({
+          commandId: envelope.commandId,
+          status: "rejected",
+          revisionAtDecision: projector.getRevision(),
+          reasonCode: "guard.session.busy",
+          message: "Cannot compact while a turn is running; wait for completion or stop first.",
+        });
+      }
+      const payload = envelope.payload as CommandPayloadMap["compact"];
+      const customInstructions = payload.instructions?.trim() || undefined;
       try {
         const client = await host.ensureClient();
-        await client.compact();
+        await client.compact(customInstructions);
         return createCommandAck({
           commandId: envelope.commandId,
           status: "accepted",
@@ -648,6 +661,7 @@ export async function dispatchPiAuxCommand(
           message: formatRedactedPiError(error),
         });
       }
+    }
 
     default:
       return createCommandAck({
