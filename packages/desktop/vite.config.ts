@@ -217,7 +217,20 @@ export default defineConfig(({ command, mode }) => {
         // 这里把 d3-path 固定到根部 3.x 入口，确保桌面端依赖优化和运行时解析一致。
         "d3-path": resolve(__dirname, "../../node_modules/d3-path/src/index.js"),
       },
-      dedupe: ["react", "react-dom", "lucide-react"],
+      dedupe: [
+        "react",
+        "react-dom",
+        "lucide-react",
+        // 根 node_modules（shiki@3.x，来自 @pierre/diffs / @streamdown/code）与
+        // packages/ui/node_modules（shiki@4.x）并存会导致 Vite 打出两套完整语法与主题 chunk（575 组 / 9.64 MB）。
+        // 在构建解析阶段统一去重，仅打包单一版本 Shiki 语法与主题。
+        "shiki",
+        "@shikijs/core",
+        "@shikijs/langs",
+        "@shikijs/themes",
+        "@shikijs/engine-javascript",
+        "@shikijs/engine-oniguruma",
+      ],
     },
     server: { port: 5174, strictPort: true },
     define: {

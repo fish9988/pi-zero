@@ -1,4 +1,12 @@
-import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import type { ReactNode } from "react";
 import type { Locale, LocalePreference } from "@zcode/shared";
 import {
@@ -8,8 +16,16 @@ import {
   resolveLocaleFromLanguageTag,
 } from "@zcode/shared";
 import type { BroadcastMessage, IBroadcastService, ISettingService } from "@zcode/services";
-import { readNavigatorLanguage, readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
-import { LOCALE_MESSAGES as MESSAGES } from "./localeMessages.js";
+import {
+  readNavigatorLanguage,
+  readSafeLocalStorage,
+  writeSafeLocalStorage,
+} from "@/lib/browserEnvironment.js";
+import {
+  LOCALE_MESSAGES as MESSAGES,
+  getLoadedLocaleMessages,
+  loadLocaleMessages,
+} from "./localeMessages.js";
 
 /** 简易 intl 工具：根据 id 查找翻译，支持 {key} 占位符替换 */
 export interface IntlInstance {
@@ -37,10 +53,7 @@ function resolveLocaleBroadcastPayload(payload: unknown): LocaleBroadcastPayload
   }
 
   const candidate = payload as Partial<LocaleBroadcastPayload>;
-  if (
-    isLocalePreference(candidate.preference) &&
-    isLocale(candidate.resolvedLocale)
-  ) {
+  if (isLocalePreference(candidate.preference) && isLocale(candidate.resolvedLocale)) {
     return {
       preference: candidate.preference,
       resolvedLocale: candidate.resolvedLocale,
@@ -91,9 +104,27 @@ export function shouldApplyLocaleBroadcastMessage(
   return true;
 }
 
-function createIntl(locale: Locale): IntlInstance {
-  // noUncheckedIndexedAccess：用 ?? 回退到默认语言的翻译
-  const messages = MESSAGES[locale] ?? MESSAGES[DEFAULT_LOCALE]!;
+function resolveBootLocale(): Locale {
+  const storedPreference = readSafeLocalStorage(LOCALE_PREFERENCE_KEY);
+  if (isLocale(storedPreference)) {
+    return storedPreference;
+  }
+  const language = readNavigatorLanguage();
+  if (language) {
+    return resolveLocaleFromLanguageTag(language);
+  }
+  return DEFAULT_LOCALE;
+}
+
+// 模块初始化时仅预热当前单一活跃语言 chunk（而非冷启动一次性打包全部 5 语 2.98 MB 字典），
+// 与 React 挂载并行拉取，缩短首屏可读时间。
+if (typeof window !== "undefined") {
+  void loadLocaleMessages(resolveBootLocale()).catch(() => {
+    // 预热失败时由 ZCodeIntlProvider 内的按需加载逻辑兜底。
+  });
+}
+
+function createIntl(messages: Record<string, string>): IntlInstance {
   return {
     formatMessage({ id }, values) {
       let msg = messages[id] ?? id;
@@ -190,12 +221,14 @@ export function ZCodeIntlProvider({
       // Provider 层不能把持久化 RPC 串成无界等待链。
       // 一次 settingService.update 永久 pending 时，后续语言选择仍要继续尝试落盘；
       // 底层 settingService 负责文件写入顺序，这里只做最新操作校验和错误收口。
-      void settingService?.update({
-        locale: resolvedLocale,
-        localePreference: preference,
-      }).catch(() => {
-        // 持久化失败不阻断 UI 状态和跨窗口广播，下一次语言操作会再次尝试写入。
-      });
+      void settingService
+        ?.update({
+          locale: resolvedLocale,
+          localePreference: preference,
+        })
+        .catch(() => {
+          // 持久化失败不阻断 UI 状态和跨窗口广播，下一次语言操作会再次尝试写入。
+        });
     },
     [settingService],
   );
@@ -237,10 +270,7 @@ export function ZCodeIntlProvider({
         }
         if (nextPreference === "system") {
           const resolvedLocale = await resolveSystemLocale();
-          if (
-            disposed ||
-            localePreferenceOperationSeqRef.current !== initialOperationSeq
-          ) {
+          if (disposed || localePreferenceOperationSeqRef.current !== initialOperationSeq) {
             return;
           }
           setSystemLocale(resolvedLocale);
@@ -271,6 +301,48 @@ export function ZCodeIntlProvider({
   const locale = useMemo<Locale>(() => {
     return localePreference === "system" ? systemLocale : localePreference;
   }, [localePreference, systemLocale]);
+
+  const [loadedMessagesState, setLoadedMessagesState] = useState<{
+    locale: Locale;
+    messages: Record<string, string>;
+  } | null>(() => {
+    const initialResolvedLocale = localePreference === "system" ? systemLocale : localePreference;
+    const cached = getLoadedLocaleMessages(initialResolvedLocale);
+    return cached ? { locale: initialResolvedLocale, messages: cached } : null;
+  });
+
+  useEffect(() => {
+    const cached = getLoadedLocaleMessages(locale);
+    if (cached) {
+      setLoadedMessagesState((prev) =>
+        prev?.locale === locale && prev.messages === cached ? prev : { locale, messages: cached },
+      );
+      return;
+    }
+
+    let disposed = false;
+    void loadLocaleMessages(locale)
+      .then((messages) => {
+        if (!disposed) {
+          setLoadedMessagesState({ locale, messages });
+        }
+      })
+      .catch(() => {
+        if (!disposed) {
+          setLoadedMessagesState(
+            (prev) =>
+              prev ?? {
+                locale,
+                messages: MESSAGES[locale] ?? MESSAGES[DEFAULT_LOCALE]!,
+              },
+          );
+        }
+      });
+
+    return () => {
+      disposed = true;
+    };
+  }, [locale]);
 
   // 把界面语言同步到 <html lang>：CJK 字形回退（:lang(ja)/:lang(ko) 字体栈）、读屏发音、
   // 以及只拿得到 document 的平台方法（如 Web openCommunity）都依赖它；index.html 里只是占位的 "en"。
@@ -305,17 +377,21 @@ export function ZCodeIntlProvider({
           // 跨窗口语言同步不能等待 settingService 持久化 RPC。
           // 持久化可能超时或拒绝，但本地 UI 与其他窗口应先按用户最后一次选择同步。
           ignoredLocalLocaleBroadcastPayloadRef.current = broadcastPayload;
-          void broadcastService.send({
-            channel: STATE_LOCALE_CHANNEL,
-            payload: broadcastPayload,
-          }).finally(() => {
-            if (
-              ignoredLocalLocaleBroadcastPayloadRef.current?.preference === broadcastPayload.preference &&
-              ignoredLocalLocaleBroadcastPayloadRef.current.resolvedLocale === broadcastPayload.resolvedLocale
-            ) {
-              ignoredLocalLocaleBroadcastPayloadRef.current = null;
-            }
-          });
+          void broadcastService
+            .send({
+              channel: STATE_LOCALE_CHANNEL,
+              payload: broadcastPayload,
+            })
+            .finally(() => {
+              if (
+                ignoredLocalLocaleBroadcastPayloadRef.current?.preference ===
+                  broadcastPayload.preference &&
+                ignoredLocalLocaleBroadcastPayloadRef.current.resolvedLocale ===
+                  broadcastPayload.resolvedLocale
+              ) {
+                ignoredLocalLocaleBroadcastPayloadRef.current = null;
+              }
+            });
         }
         enqueueLocalePreferenceUpdate(operationSeq, resolvedLocale, newPreference);
       })();
@@ -383,12 +459,26 @@ export function ZCodeIntlProvider({
     [setLocalePreference],
   );
 
-  const intl = useMemo(() => createIntl(locale), [locale]);
+  const cachedMessages = getLoadedLocaleMessages(locale);
+  const activeMessages =
+    cachedMessages ??
+    loadedMessagesState?.messages ??
+    MESSAGES[locale] ??
+    MESSAGES[DEFAULT_LOCALE]!;
+
+  const intl = useMemo(() => createIntl(activeMessages), [activeMessages]);
 
   const value = useMemo<IntlContextValue>(
     () => ({ intl, locale, localePreference, localeResolved, setLocale, setLocalePreference }),
     [intl, locale, localePreference, localeResolved, setLocale, setLocalePreference],
   );
+
+  // 冷启动首次仅需等待单一活跃语言 chunk 解析（本地磁盘通常 <10ms，期间 HTML 启动壳遮罩覆盖），
+  // 避免未加载完成时闪出原始 i18n key 或触发依赖 [intl] 的 effect 重复执行；
+  // 后续切换语言期间 loadedMessagesState 保持上一语言字典，不卸载子树。
+  if (!cachedMessages && !loadedMessagesState) {
+    return null;
+  }
 
   return <IntlContext value={value}>{children}</IntlContext>;
 }

@@ -1,8 +1,12 @@
-import { useEffect } from "react";
-import { SettingsPage } from "@/SettingsPage.js";
+import { lazy, Suspense, useEffect } from "react";
 import { ServiceProvider } from "@/hooks/useServices.js";
 import { logger } from "@/logger.js";
 import type { WorkspaceSettingsLayerProps } from "@/root/types.js";
+
+// SettingsPage（2,167 LOC + pinyin-pro 527 KB）仅在打开设置时按需加载，不阻塞应用冷启动首屏。
+const LazySettingsPage = lazy(() =>
+  import("@/SettingsPage.js").then((module) => ({ default: module.SettingsPage })),
+);
 
 export function WorkspaceSettingsLayer({
   workspaceScopedServices,
@@ -29,11 +33,33 @@ export function WorkspaceSettingsLayer({
     };
   }, []);
 
+  const settingsFallback = <div className="h-full w-full bg-background" aria-busy="true" />;
+
   return (
     <div className="absolute inset-0 z-10">
-      {workspaceScopedServices ? (
-        <ServiceProvider services={workspaceScopedServices}>
-          <SettingsPage
+      <Suspense fallback={settingsFallback}>
+        {workspaceScopedServices ? (
+          <ServiceProvider services={workspaceScopedServices}>
+            <LazySettingsPage
+              isDesktop={isDesktop}
+              isMacDesktop={isMacDesktop}
+              isWindowsDesktop={isWindowsDesktop}
+              isWebRemoteControl={isWebRemoteControl}
+              windowsWindowControlsRightPaddingPx={windowsWindowControlsRightPaddingPx}
+              captionWorkspacePath={captionWorkspacePath}
+              onBack={onBack}
+              onOpenTask={onOpenTask}
+              onCreateTask={onCreateTask}
+              onOpenWorkspace={onOpenWorkspace}
+              onOpenRemoteWorkspace={onOpenRemoteWorkspace}
+              allowOpenWorkspace={allowOpenWorkspace}
+              onLogin={onLogin}
+              onLogout={onLogout}
+              user={user}
+            />
+          </ServiceProvider>
+        ) : (
+          <LazySettingsPage
             isDesktop={isDesktop}
             isMacDesktop={isMacDesktop}
             isWindowsDesktop={isWindowsDesktop}
@@ -50,26 +76,8 @@ export function WorkspaceSettingsLayer({
             onLogout={onLogout}
             user={user}
           />
-        </ServiceProvider>
-      ) : (
-        <SettingsPage
-          isDesktop={isDesktop}
-          isMacDesktop={isMacDesktop}
-          isWindowsDesktop={isWindowsDesktop}
-          isWebRemoteControl={isWebRemoteControl}
-          windowsWindowControlsRightPaddingPx={windowsWindowControlsRightPaddingPx}
-          captionWorkspacePath={captionWorkspacePath}
-          onBack={onBack}
-          onOpenTask={onOpenTask}
-          onCreateTask={onCreateTask}
-          onOpenWorkspace={onOpenWorkspace}
-          onOpenRemoteWorkspace={onOpenRemoteWorkspace}
-          allowOpenWorkspace={allowOpenWorkspace}
-          onLogin={onLogin}
-          onLogout={onLogout}
-          user={user}
-        />
-      )}
+        )}
+      </Suspense>
     </div>
   );
 }

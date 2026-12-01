@@ -107,25 +107,44 @@
   </head>
   <body>
     <div id="root"></div>
-    <div id="loading" class="[app-region:drag]" role="status" aria-busy="true" aria-label="Loading...">
+    <div
+      id="loading"
+      class="[app-region:drag]"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading..."
+    >
       <div class="startup-logo-shell">
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          width="118"
-          height="100"
+          width="116"
+          height="105"
           fill="none"
-          viewBox="0 0 256 218"
+          viewBox="56 34 290 262"
+          data-brand-logo="pi-zero"
           class="startup-logo"
           aria-hidden="true"
         >
+          <!-- 极简几何 π 标志，与空态 PiZeroEmptyStateLogo / RootStartupLoading 保持一致。 -->
           <path
-            fill="currentColor"
-            d="M134.4 0.130152L116.48 25.6022C113.665 29.5699 109.054 32.0019 104.064 32.0019H6.3999V0C6.3999 0.130149 134.4 0.130152 134.4 0.130152Z"
+            d="M84 96C106 72 134 62 172 62H314"
+            stroke="currentColor"
+            stroke-width="24"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           />
-          <path fill="currentColor" d="M256 0.130127L102.401 217.732H0L153.599 0.130127H256Z" />
           <path
-            fill="currentColor"
-            d="M121.601 217.732L139.65 192.134C142.465 188.166 147.076 185.734 152.067 185.734H249.604V217.736H121.601V217.732Z"
+            d="M168 62L144 268"
+            stroke="currentColor"
+            stroke-width="24"
+            stroke-linecap="round"
+          />
+          <path
+            d="M256 62V230C256 254 270 268 290 268C302 268 312 262 318 252"
+            stroke="currentColor"
+            stroke-width="24"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           />
         </svg>
       </div>
