@@ -11,7 +11,6 @@ import {
   DEFAULT_APP_TOOL_SEARCH_MODE,
   LOCALE_NATIVE_NAMES,
   SUPPORTED_LOCALES,
-  ZCODE_UPDATE_PROVIDER,
 } from "@zcode/shared";
 import {
   TID_SETTINGS_ASK_USER_QUESTION_AUTO_RESOLUTION_SWITCH,
@@ -43,7 +42,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { useOptionalServices } from "@/hooks/useServices.js";
 import { PluginAutoRecommendationSetting } from "@/settings/PluginAutoRecommendationSetting.js";
 import { DynamicWorkflowModeSetting } from "@/settings/DynamicWorkflowModeSetting.js";
-import { normalizeInterfaceMode, type InterfaceMode } from "@/lib/interfaceMode.js";
+import type { InterfaceMode } from "@/lib/interfaceMode.js";
 import {
   createSettingsPageConfig,
   resolveSettingsSectionForPlatform,
@@ -138,16 +137,11 @@ export function TaskAutoArchiveSettings({
 
 export function GeneralSectionContent({
   localePreference,
-  interfaceMode = "coding",
-  setInterfaceMode = () => {},
   notificationEnabled,
   notificationSoundEnabled,
   closeToTrayOnWindows,
   keepAwakeWhileRunning = false,
   desktopChromiumHardwareAccelerationEnabled = true,
-  autoCheckForUpdates = true,
-  receivePreviewUpdates,
-  autoDownloadAndInstallUpdates,
   dataBaseDir,
   terminalInheritSystemProfile = true,
   terminalFontFamily = "",
@@ -176,9 +170,6 @@ export function GeneralSectionContent({
   onCloseToTrayOnWindowsChange,
   onKeepAwakeWhileRunningChange = async () => {},
   onDesktopChromiumHardwareAccelerationChange = async () => {},
-  onAutoCheckForUpdatesChange = async () => {},
-  onReceivePreviewUpdatesChange,
-  onAutoDownloadAndInstallUpdatesChange,
 }: {
   localePreference: LocalePreference;
   interfaceMode?: InterfaceMode;
@@ -237,7 +228,7 @@ export function GeneralSectionContent({
   onAutoDownloadAndInstallUpdatesChange: (enabled: boolean) => Promise<void>;
   onOpenOnboardingDialog: () => void;
 }) {
-  const { intl, locale } = useZCodeIntl();
+  const { intl } = useZCodeIntl();
   // 部分 SSR 单测会用精简 props 直接渲染本组件，新增终端设置项后旧 helper 未必同步传值。
   // 这里把运行时缺省值兜到“继承系统 profile”，避免 undefined.trim() 把无关测试打断。
   const [localTerminalFontFamily, setLocalTerminalFontFamily] = useState(terminalFontFamily);
@@ -378,37 +369,6 @@ export function GeneralSectionContent({
                     {LOCALE_NATIVE_NAMES[locale]}
                   </SelectItem>
                 ))}
-              </SelectContent>
-            </Select>
-          }
-        />
-      </SettingsGroupCard>
-
-      <SettingsGroupCard>
-        <SettingsRow
-          searchId="settings.interfaceMode"
-          controlLayout="wide"
-          label={intl.formatMessage({ id: "settings.interfaceMode" })}
-          description={intl.formatMessage({ id: "settings.interfaceMode.description" })}
-          control={
-            <Select
-              value={interfaceMode}
-              onValueChange={(value) => setInterfaceMode(normalizeInterfaceMode(value))}
-            >
-              <SelectTrigger
-                size="lg"
-                className="w-full min-w-0 sm:w-64"
-                aria-label={intl.formatMessage({ id: "settings.interfaceMode" })}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="coding">
-                  {intl.formatMessage({ id: "settings.interfaceMode.coding" })}
-                </SelectItem>
-                <SelectItem value="office">
-                  {intl.formatMessage({ id: "settings.interfaceMode.office" })}
-                </SelectItem>
               </SelectContent>
             </Select>
           }
@@ -605,85 +565,26 @@ export function GeneralSectionContent({
 
       <SettingsGroupCard>
         {isDesktop ? (
-          <>
-            <SettingsRow
-              searchId="settings.desktopChromiumHardwareAcceleration"
-              label={intl.formatMessage({
-                id: "settings.desktopChromiumHardwareAcceleration",
-              })}
-              description={intl.formatMessage({
-                id: "settings.desktopChromiumHardwareAccelerationDescription",
-              })}
-              control={
-                <Switch
-                  aria-label={intl.formatMessage({
-                    id: "settings.desktopChromiumHardwareAcceleration",
-                  })}
-                  checked={desktopChromiumHardwareAccelerationEnabled}
-                  onCheckedChange={(checked) => {
-                    void onDesktopChromiumHardwareAccelerationChange(checked);
-                  }}
-                />
-              }
-            />
-            <SettingsRow
-              label={locale.startsWith("zh") ? "自动检查更新" : "Automatically check for updates"}
-              description={
-                locale.startsWith("zh")
-                  ? "启动应用时与后台定期检查 GitHub Releases 新版本（关闭后仍可手动检查）。"
-                  : "Check GitHub Releases on startup and periodically in the background."
-              }
-              control={
-                <Switch
-                  aria-label={
-                    locale.startsWith("zh") ? "自动检查更新" : "Automatically check for updates"
-                  }
-                  checked={autoCheckForUpdates}
-                  onCheckedChange={(checked) => {
-                    void onAutoCheckForUpdatesChange(checked);
-                  }}
-                />
-              }
-            />
-            {ZCODE_UPDATE_PROVIDER !== "github" ? (
-              <SettingsRow
-                searchId="settings.receivePreviewUpdates"
-                label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-                description={intl.formatMessage({
-                  id: "settings.receivePreviewUpdatesDescription",
+          <SettingsRow
+            searchId="settings.desktopChromiumHardwareAcceleration"
+            label={intl.formatMessage({
+              id: "settings.desktopChromiumHardwareAcceleration",
+            })}
+            description={intl.formatMessage({
+              id: "settings.desktopChromiumHardwareAccelerationDescription",
+            })}
+            control={
+              <Switch
+                aria-label={intl.formatMessage({
+                  id: "settings.desktopChromiumHardwareAcceleration",
                 })}
-                control={
-                  <Switch
-                    aria-label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-                    checked={receivePreviewUpdates}
-                    onCheckedChange={(checked) => {
-                      void onReceivePreviewUpdatesChange(checked);
-                    }}
-                  />
-                }
+                checked={desktopChromiumHardwareAccelerationEnabled}
+                onCheckedChange={(checked) => {
+                  void onDesktopChromiumHardwareAccelerationChange(checked);
+                }}
               />
-            ) : null}
-            <SettingsRow
-              searchId="settings.autoDownloadAndInstallUpdates"
-              label={intl.formatMessage({
-                id: "settings.autoDownloadAndInstallUpdates",
-              })}
-              description={intl.formatMessage({
-                id: "settings.autoDownloadAndInstallUpdatesDescription",
-              })}
-              control={
-                <Switch
-                  aria-label={intl.formatMessage({
-                    id: "settings.autoDownloadAndInstallUpdates",
-                  })}
-                  checked={autoDownloadAndInstallUpdates}
-                  onCheckedChange={(checked) => {
-                    void onAutoDownloadAndInstallUpdatesChange(checked);
-                  }}
-                />
-              }
-            />
-          </>
+            }
+          />
         ) : null}
         <SettingsRow
           searchId="settings.notification"

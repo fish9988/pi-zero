@@ -1371,6 +1371,7 @@ function V4ComposerModelControlsImpl({
           })}
           isItemLocked={isModelOptionLocked}
           onValueChange={handleModelValueChange}
+          onThoughtChange={handleThoughtValueChange}
           pending={modelSelectionPending || connectionSwitch.pending}
           disabled={
             disabled ||

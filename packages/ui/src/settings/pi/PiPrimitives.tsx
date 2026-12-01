@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { PiConfigScope } from "@zcode/shared/pi-config";
 import { cn } from "@/components/lib/utils.js";
+import { SettingsRow } from "@/settings/SettingsPageParts.js";
 import { usePiText } from "./usePiConfig.js";
 
 export function PiSectionHeader({
@@ -47,18 +48,31 @@ export function PiCard({
 }
 
 export function PiRow({
+  searchId,
   label,
   hint,
   control,
   detail,
   testId,
 }: {
+  searchId?: ComponentProps<typeof SettingsRow>["searchId"];
   label: ReactNode;
   hint?: ReactNode;
   control: ReactNode;
   detail?: ReactNode;
   testId?: string;
 }) {
+  if (searchId) {
+    return (
+      <SettingsRow
+        searchId={searchId}
+        label={label}
+        description={hint}
+        control={control}
+        detail={detail}
+      />
+    );
+  }
   return (
     <div data-testid={testId} className="border-t border-border px-4 py-3 first:border-t-0">
       <div className="flex flex-wrap items-center justify-between gap-3">

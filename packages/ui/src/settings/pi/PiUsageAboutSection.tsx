@@ -311,6 +311,7 @@ export function PiUsageAboutSection({
                 }
               />
               <PiRow
+                searchId="settings.autoDownloadAndInstallUpdates"
                 label={intl.formatMessage({ id: "settings.autoDownloadAndInstallUpdates" })}
                 hint={intl.formatMessage({
                   id: "settings.autoDownloadAndInstallUpdatesDescription",

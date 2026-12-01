@@ -25,7 +25,15 @@ import { useMemo, useRef, useState } from "react";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
-import { Ellipsis, Folder, FolderGit2, GitBranch, LoaderCircle } from "lucide-react";
+import {
+  Download,
+  Ellipsis,
+  Folder,
+  FolderGit2,
+  GitBranch,
+  LoaderCircle,
+  MessageSquareQuote,
+} from "lucide-react";
 import { formatWorktreeLabel } from "@/managed-worktrees/index.js";
 import { useGlobalTaskList } from "@/hooks/useGlobalTaskList.js";
 import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
@@ -269,6 +277,32 @@ export function WorkspaceHeaderTitleSection({
   // 新任务草稿还没有稳定 task 作用域，header 再展示 workspace/分支会和空态主文案重复抢焦点。
   // 草稿态继续隐藏上下文入口；已有 task 将工作区与分支收进名称前的图标提示。
   const isDraftNewTask = variant ? variant === "draft" : activeTaskId === null;
+  const handleOpenPiBtw = services.piConfigService
+    ? () =>
+        dispatchPiConversationAction({
+          kind: "btw",
+          workspacePath: workspaceAbsPath,
+          sessionId: activeSessionId,
+        })
+    : undefined;
+  const handleOpenPiTree = services.piConfigService
+    ? () =>
+        dispatchPiConversationAction({
+          kind: "tree",
+          workspacePath: workspaceAbsPath,
+          sessionId: activeSessionId,
+        })
+    : undefined;
+  const handleExportPiHtml = services.piConfigService
+    ? () =>
+        dispatchPiConversationAction({
+          kind: "export",
+          workspacePath: workspaceAbsPath,
+          sessionId: activeSessionId,
+        })
+    : undefined;
+  const disablePiSessionActions =
+    disableTaskTargetActions || Boolean(readOnlyReason) || !activeSessionId;
 
   const handleOpenTaskFeedback = async () => {
     const taskTitle =
@@ -536,6 +570,72 @@ export function WorkspaceHeaderTitleSection({
         </h1>
       ) : null}
       <div className="flex min-w-0 shrink-0 items-center gap-1">
+        {!isDraftNewTask &&
+        !simplifyForNarrowRemote &&
+        (handleOpenPiBtw || handleOpenPiTree || handleExportPiHtml) ? (
+          <div
+            data-testid="pi-header-quick-actions"
+            className="flex shrink-0 items-center gap-0.5 @max-[520px]/workspace-header:hidden"
+          >
+            {handleOpenPiBtw ? (
+              <ControlHintTooltip
+                title={readOnlyReason || intl.formatMessage({ id: "appHeader.piBtw" })}
+                side="bottom"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size={compact ? "icon-sm" : "icon-md"}
+                  disabled={Boolean(readOnlyReason)}
+                  className="text-foreground-subtle hover:text-foreground"
+                  data-testid="pi-header-btw-btn"
+                  aria-label={intl.formatMessage({ id: "appHeader.piBtw" })}
+                  onClick={handleOpenPiBtw}
+                >
+                  <MessageSquareQuote className="size-3.5" aria-hidden="true" />
+                </Button>
+              </ControlHintTooltip>
+            ) : null}
+            {handleOpenPiTree ? (
+              <ControlHintTooltip
+                title={readOnlyReason || intl.formatMessage({ id: "appHeader.piBranchTree" })}
+                side="bottom"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size={compact ? "icon-sm" : "icon-md"}
+                  disabled={disablePiSessionActions}
+                  className="text-foreground-subtle hover:text-foreground"
+                  data-testid="pi-header-tree-btn"
+                  aria-label={intl.formatMessage({ id: "appHeader.piBranchTree" })}
+                  onClick={handleOpenPiTree}
+                >
+                  <GitBranch className="size-3.5" aria-hidden="true" />
+                </Button>
+              </ControlHintTooltip>
+            ) : null}
+            {handleExportPiHtml ? (
+              <ControlHintTooltip
+                title={readOnlyReason || intl.formatMessage({ id: "appHeader.piExportHtml" })}
+                side="bottom"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size={compact ? "icon-sm" : "icon-md"}
+                  disabled={disablePiSessionActions}
+                  className="text-foreground-subtle hover:text-foreground"
+                  data-testid="pi-header-export-btn"
+                  aria-label={intl.formatMessage({ id: "appHeader.piExportHtml" })}
+                  onClick={handleExportPiHtml}
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                </Button>
+              </ControlHintTooltip>
+            ) : null}
+          </div>
+        ) : null}
         {!isDraftNewTask ? (
           <DropdownMenu open={taskMenuOpen} onOpenChange={setTaskMenuOpen}>
             <DropdownMenuTrigger asChild>
@@ -740,36 +840,9 @@ export function WorkspaceHeaderTitleSection({
                     activeSessionId,
                   );
                 }}
-                onOpenPiBtw={
-                  services.piConfigService
-                    ? () =>
-                        dispatchPiConversationAction({
-                          kind: "btw",
-                          workspacePath: workspaceAbsPath,
-                          sessionId: activeSessionId,
-                        })
-                    : undefined
-                }
-                onOpenPiTree={
-                  services.piConfigService
-                    ? () =>
-                        dispatchPiConversationAction({
-                          kind: "tree",
-                          workspacePath: workspaceAbsPath,
-                          sessionId: activeSessionId,
-                        })
-                    : undefined
-                }
-                onExportPiHtml={
-                  services.piConfigService
-                    ? () =>
-                        dispatchPiConversationAction({
-                          kind: "export",
-                          workspacePath: workspaceAbsPath,
-                          sessionId: activeSessionId,
-                        })
-                    : undefined
-                }
+                onOpenPiBtw={handleOpenPiBtw}
+                onOpenPiTree={handleOpenPiTree}
+                onExportPiHtml={handleExportPiHtml}
                 onViewModelTrajectory={
                   !services.piConfigService && resolvedTaskActionTaskId
                     ? () => {

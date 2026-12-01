@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   type CodingPlanResetType,
@@ -14,13 +15,16 @@ import {
   type ZCodeProvider,
 } from "@zcode/shared";
 import { TID_CHAT_CONTEXT_USAGE_TRIGGER } from "@zcode/shared/test-ids";
+import { Minimize2 } from "lucide-react";
 import {
   Context,
   ContextContentBody,
+  ContextContentFooter,
   ContextContent,
   ContextTrigger,
 } from "@/components/ai-elements/context.js";
 import { cn } from "@/components/lib/utils.js";
+import { Button } from "@/components/ui/button.js";
 import { Progress } from "@/components/ui/progress.js";
 import { useOptionalTabStore } from "@/store/TabStoreProvider.js";
 import { isSettingsTab } from "@/store/tabStore.js";
@@ -81,6 +85,61 @@ const CONTEXT_PROGRESS_TONE_COLORS = [
 ] as const;
 const PERCENT_MAX = 100;
 const CACHE_HIT_RATE_DISPLAY_THRESHOLD = 0.78;
+const CONTEXT_USAGE_WARNING_THRESHOLD = 0.7;
+const CONTEXT_USAGE_DANGER_THRESHOLD = 0.85;
+const CONTEXT_RING_RADIUS = 10;
+const CONTEXT_RING_VIEWBOX = 24;
+const CONTEXT_RING_CENTER = 12;
+const CONTEXT_RING_STROKE_WIDTH = 4;
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS;
+
+function formatInlineContextPercent(percent: number): string {
+  if (!Number.isFinite(percent) || percent <= 0) {
+    return "0%";
+  }
+  const rounded = Math.round(percent * PERCENT_MAX);
+  if (rounded === 0) {
+    return "<1%";
+  }
+  return `${Math.min(rounded, PERCENT_MAX)}%`;
+}
+
+function ContextUsageRing({ percent }: { percent: number }) {
+  const clamped = Math.min(Math.max(percent, 0), 1);
+  const dashOffset = CONTEXT_RING_CIRCUMFERENCE * (1 - clamped);
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-3.5 shrink-0"
+      focusable="false"
+      style={{ color: "currentcolor" }}
+      viewBox={`0 0 ${CONTEXT_RING_VIEWBOX} ${CONTEXT_RING_VIEWBOX}`}
+    >
+      <circle
+        cx={CONTEXT_RING_CENTER}
+        cy={CONTEXT_RING_CENTER}
+        fill="none"
+        opacity="0.25"
+        r={CONTEXT_RING_RADIUS}
+        stroke="currentColor"
+        strokeWidth={CONTEXT_RING_STROKE_WIDTH}
+      />
+      <circle
+        cx={CONTEXT_RING_CENTER}
+        cy={CONTEXT_RING_CENTER}
+        fill="none"
+        opacity="0.85"
+        r={CONTEXT_RING_RADIUS}
+        stroke="currentColor"
+        strokeDasharray={`${CONTEXT_RING_CIRCUMFERENCE} ${CONTEXT_RING_CIRCUMFERENCE}`}
+        strokeDashoffset={dashOffset}
+        strokeLinecap="round"
+        strokeWidth={CONTEXT_RING_STROKE_WIDTH}
+        style={{ transform: "rotate(-90deg)", transformOrigin: "center" }}
+      />
+    </svg>
+  );
+}
 
 export function formatContextUsageTokenCount(
   value: number,
@@ -255,9 +314,11 @@ export function ChatContextUsage({
   codingPlanUsageRemaining,
   startPlanBalance,
   taskUsage,
-  selectedProvider: _selectedProvider,
+  selectedProvider,
   intl,
   locale,
+  onSendCompressionCommand,
+  compressionDisabled,
 }: {
   codingPlanUsageRemaining?: ChatCodingPlanUsageRemainingConfig;
   startPlanBalance?: ChatStartPlanBalanceConfig;
@@ -855,6 +916,34 @@ export function ChatContextUsage({
       }),
     [locale],
   );
+  const compressionCommand = getContextCompressionCommand(selectedProvider);
+  const handleSendCompressionCommand = useCallback(() => {
+    if (!onSendCompressionCommand || compressionDisabled) {
+      return;
+    }
+    runContextPanelActionWithClose({
+      action: () => onSendCompressionCommand(compressionCommand),
+      close: () => setContextOpen(false),
+    });
+  }, [compressionCommand, compressionDisabled, onSendCompressionCommand]);
+  const handleTriggerPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      // Radix HoverCard 会在 touchstart 中阻止后续 click，手机端无法打开面板；
+      // 在触摸 pointerdown 阶段先打开，桌面端继续保持原有 hover/focus 语义。
+      if (
+        !event.defaultPrevented &&
+        event.pointerType === "touch" &&
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(hover: none)").matches
+      ) {
+        // 统一走受控 open handler，确保触摸打开也会触发额度 access 刷新和刷新态反馈。
+        if (!contextOpen) {
+          handleContextOpenChange(true);
+        }
+      }
+    },
+    [contextOpen, handleContextOpenChange],
+  );
 
   if (
     (!renderableTaskUsage || !contextUsageLabel) &&
@@ -867,6 +956,21 @@ export function ChatContextUsage({
   const usagePercent = renderableTaskUsage
     ? Math.min(Math.max(renderableTaskUsage.used / renderableTaskUsage.size, 0), 1)
     : 0;
+  const inlinePercentLabel = renderableTaskUsage ? formatInlineContextPercent(usagePercent) : null;
+  const inlineCostLabel =
+    renderableTaskUsage?.cost?.pricingKnown && renderableTaskUsage.cost.totalUsd > 0
+      ? formatContextCostUsd(renderableTaskUsage.cost.totalUsd)
+      : null;
+  const triggerToneClassName =
+    opportunityTriggerTone === "urgent"
+      ? "bg-warning/10 text-warning"
+      : opportunityTriggerTone === "available"
+        ? "text-success"
+        : renderableTaskUsage && usagePercent >= CONTEXT_USAGE_DANGER_THRESHOLD
+          ? "text-destructive hover:text-destructive"
+          : renderableTaskUsage && usagePercent >= CONTEXT_USAGE_WARNING_THRESHOLD
+            ? "text-warning hover:text-warning"
+            : "text-foreground-subtle";
   const compactTokenUsageLabel = renderableTaskUsage
     ? formatContextUsageSummary({
         locale,
@@ -921,31 +1025,47 @@ export function ChatContextUsage({
             HoverCard 触发器，避免两个 Radix 浮层在同一 DOM 上叠加 ref。手动核销的
             processing 由弹层内「重置」按钮自身展示，触发器不转圈。 */}
         <span className="inline-flex shrink-0">
-          <ContextTrigger
-            aria-label={triggerLabel}
-            className={cn(
-              "text-foreground-subtle",
-              opportunityTriggerTone === "available" && "text-success",
-              opportunityTriggerTone === "urgent" && "bg-warning/10 text-warning",
-            )}
-            data-chat-toolbar-popover-trigger="true"
-            data-testid={TID_CHAT_CONTEXT_USAGE_TRIGGER}
-            onPointerDown={(event) => {
-              // Radix HoverCard 会在 touchstart 中阻止后续 click，手机端无法打开面板；
-              // 在触摸 pointerdown 阶段先打开，桌面端继续保持原有 hover/focus 语义。
-              if (
-                !event.defaultPrevented &&
-                event.pointerType === "touch" &&
-                typeof window !== "undefined" &&
-                window.matchMedia?.("(hover: none)").matches
-              ) {
-                // 统一走受控 open handler，确保触摸打开也会触发额度 access 刷新和刷新态反馈。
-                if (!contextOpen) {
-                  handleContextOpenChange(true);
-                }
-              }
-            }}
-          />
+          {renderableTaskUsage && inlinePercentLabel ? (
+            <ContextTrigger>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={triggerLabel}
+                className={cn(
+                  "h-7 gap-1 rounded-lg px-1.5 text-ui-xs font-medium tabular-nums",
+                  triggerToneClassName,
+                )}
+                data-chat-toolbar-popover-trigger="true"
+                data-testid={TID_CHAT_CONTEXT_USAGE_TRIGGER}
+                onPointerDown={handleTriggerPointerDown}
+              >
+                <ContextUsageRing percent={usagePercent} />
+                <span
+                  data-testid="chat-context-usage-percent"
+                  className="leading-none @max-[360px]/composer:hidden"
+                >
+                  {inlinePercentLabel}
+                </span>
+                {inlineCostLabel ? (
+                  <span
+                    data-testid="chat-context-usage-cost"
+                    className="hidden @md/composer:inline font-normal leading-none text-foreground-subtlest"
+                  >
+                    · {inlineCostLabel}
+                  </span>
+                ) : null}
+              </Button>
+            </ContextTrigger>
+          ) : (
+            <ContextTrigger
+              aria-label={triggerLabel}
+              className={triggerToneClassName}
+              data-chat-toolbar-popover-trigger="true"
+              data-testid={TID_CHAT_CONTEXT_USAGE_TRIGGER}
+              onPointerDown={handleTriggerPointerDown}
+            />
+          )}
         </span>
       </ControlHintTooltip>
       <ContextContent
@@ -1156,6 +1276,34 @@ export function ChatContextUsage({
             />
           ) : null}
         </ContextContentBody>
+        {renderableTaskUsage && onSendCompressionCommand ? (
+          <ContextContentFooter className="bg-surface/60 px-3 py-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={Boolean(compressionDisabled)}
+              data-testid="chat-context-compact-button"
+              className={cn(
+                "h-7 w-full justify-center gap-1.5 text-ui-xs font-medium",
+                usagePercent >= CONTEXT_USAGE_DANGER_THRESHOLD &&
+                  "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive",
+                usagePercent >= CONTEXT_USAGE_WARNING_THRESHOLD &&
+                  usagePercent < CONTEXT_USAGE_DANGER_THRESHOLD &&
+                  "border-warning/40 text-warning hover:bg-warning/10 hover:text-warning",
+              )}
+              onClick={handleSendCompressionCommand}
+            >
+              <Minimize2 className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {tr(
+                  `压缩上下文 (${compressionCommand})`,
+                  `Compact context (${compressionCommand})`,
+                )}
+              </span>
+            </Button>
+          </ContextContentFooter>
+        ) : null}
       </ContextContent>
     </Context>
   );

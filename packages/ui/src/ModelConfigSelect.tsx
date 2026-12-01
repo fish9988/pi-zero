@@ -156,6 +156,8 @@ interface ModelConfigSelectProps {
   lockReasonMessage: string;
   isItemLocked: (candidateValue: string) => boolean;
   onValueChange: (value: string) => void;
+  /** 单击合并触发器上的思考深度芯片时，直接切换到下一可用档位（不打开模型菜单）。 */
+  onThoughtChange?: (value: string) => void;
   onConnectionValueChange?: (option: ModelSelectConnectionOption) => void;
   disabled?: boolean;
   tooltipTitle?: string;
@@ -209,6 +211,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   lockReasonMessage,
   isItemLocked,
   onValueChange,
+  onThoughtChange,
   onConnectionValueChange,
   disabled,
   tooltipTitle,
@@ -327,6 +330,46 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
     },
     [onValueChange],
   );
+
+  const nextThoughtLevel = useMemo(() => {
+    if (!composerOptions || !hasSelectedModel || composerOptions.levels.length < 2) {
+      return null;
+    }
+    const currentIndex = composerOptions.levels.findIndex(
+      (level) => level.value === composerOptions.value,
+    );
+    const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % composerOptions.levels.length : 0;
+    const candidate = composerOptions.levels[nextIndex];
+    return candidate && candidate.value !== composerOptions.value ? candidate : null;
+  }, [composerOptions, hasSelectedModel]);
+
+  const effectiveThoughtChange = onThoughtChange ?? composerOptions?.onValueChange;
+  const canCycleThought = Boolean(
+    nextThoughtLevel &&
+    effectiveThoughtChange &&
+    !disabled &&
+    !pending &&
+    !composerOptions?.providerMenu?.pending,
+  );
+  const thoughtCycleHint = useMemo(() => {
+    if (!composerOptions || !nextThoughtLevel) {
+      return undefined;
+    }
+    const currentLabel = selectedThoughtLabel ?? composerOptions.value;
+    return [
+      `${composerOptions.effortLabel}: ${currentLabel} → ${nextThoughtLevel.label}`,
+      composerOptions.effortShortcutLabel ? `(${composerOptions.effortShortcutLabel})` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }, [composerOptions, nextThoughtLevel, selectedThoughtLabel]);
+
+  const handleCycleThoughtClick = useCallback(() => {
+    if (!canCycleThought || !nextThoughtLevel || !effectiveThoughtChange) {
+      return;
+    }
+    effectiveThoughtChange(nextThoughtLevel.value);
+  }, [canCycleThought, effectiveThoughtChange, nextThoughtLevel]);
 
   const triggerAriaLabel = useMemo(() => {
     return pending && pendingLabel ? pendingLabel : (tooltipTitle ?? currentTriggerTitle);
@@ -577,7 +620,40 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
         />
       </span>
       {composerOptions && hasSelectedModel ? (
-        <ComposerThoughtIndicator options={composerOptions} highspeed={highspeed} />
+        canCycleThought ? (
+          <span
+            role="button"
+            tabIndex={0}
+            data-testid="composer-thought-cycle-chip"
+            aria-label={thoughtCycleHint}
+            title={thoughtCycleHint}
+            className="inline-flex shrink-0 cursor-pointer items-center rounded-md px-1 py-0.5 -my-0.5 transition-colors hover:bg-foreground/10 hover:text-foreground"
+            onPointerDown={(event) => {
+              // Radix DropdownMenuTrigger 在 pointerdown 阶段展开模型菜单；
+              // 阻止事件冒泡，让单击思考强度芯片直接循环到下一档，而不弹出模型列表。
+              event.stopPropagation();
+            }}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              handleCycleThoughtClick();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                event.stopPropagation();
+                handleCycleThoughtClick();
+              }
+            }}
+          >
+            <ComposerThoughtIndicator options={composerOptions} highspeed={highspeed} />
+          </span>
+        ) : (
+          <ComposerThoughtIndicator options={composerOptions} highspeed={highspeed} />
+        )
       ) : null}
       {triggerBadge}
       {pending ? (

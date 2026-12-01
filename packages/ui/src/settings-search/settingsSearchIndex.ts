@@ -31,12 +31,6 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
     visibility: "all",
   },
   {
-    id: "settings.interfaceMode",
-    section: "general",
-    description: "settings.interfaceMode.description",
-    visibility: "all",
-  },
-  {
     id: "settings.terminalProfile",
     section: "general",
     description: "settings.terminalProfileDescription",
@@ -79,14 +73,8 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
     visibility: "desktop",
   },
   {
-    id: "settings.receivePreviewUpdates",
-    section: "general",
-    description: "settings.receivePreviewUpdatesDescription",
-    visibility: "desktop",
-  },
-  {
     id: "settings.autoDownloadAndInstallUpdates",
-    section: "general",
+    section: "usage",
     description: "settings.autoDownloadAndInstallUpdatesDescription",
     visibility: "desktop",
   },
@@ -101,12 +89,6 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
     section: "general",
     description: "settings.notificationSoundDescription",
     visibility: "all",
-  },
-  {
-    id: "settings.mobilePush",
-    section: "general",
-    description: "settings.mobilePushDescription",
-    visibility: "desktop",
   },
   {
     id: "settings.closeToTrayOnWindows",
@@ -124,12 +106,6 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
     id: "settings.dataBaseDir",
     section: "general",
     description: "settings.dataBaseDirDescription",
-    visibility: "all",
-  },
-  {
-    id: "settings.onboarding",
-    section: "general",
-    description: "settings.onboardingDescription",
     visibility: "all",
   },
   {
@@ -332,12 +308,6 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
     visibility: "workflow",
   },
   {
-    id: "chat.officeSuggestions.setting",
-    section: "general",
-    description: "chat.officeSuggestions.settingDescription",
-    visibility: "all",
-  },
-  {
     id: "settings.browser.htmlClickOpensBrowser",
     section: "browser",
     description: "settings.browser.htmlClickOpensBrowserDescription",
@@ -477,7 +447,10 @@ const ALL_SETTINGS_SEARCH_ITEMS = [
   visibility: "all" | keyof SettingsSearchAvailability;
 }[];
 
-export type SettingsSearchId = (typeof ALL_SETTINGS_SEARCH_ITEMS)[number]["id"];
+// 兼容尚未移除的遗留组件（ProactiveSuggestionsSetting）的类型约束；该项已移出搜索索引，不会返回死链。
+export type SettingsSearchId =
+  | (typeof ALL_SETTINGS_SEARCH_ITEMS)[number]["id"]
+  | "chat.officeSuggestions.setting";
 
 export const SETTINGS_SEARCH_ITEMS = ALL_SETTINGS_SEARCH_ITEMS.filter((item) =>
   isSettingsSectionEnabled(item.section),
