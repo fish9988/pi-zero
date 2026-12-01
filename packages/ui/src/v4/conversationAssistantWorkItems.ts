@@ -340,6 +340,15 @@ export const DEFAULT_VISIBLE_PROCESS_WINDOW_ITEMS = 40;
 export interface WorkProcessSummary {
   readonly stepCount: number;
   readonly activeLabel: string | null;
+  readonly readCount: number;
+  readonly editCount: number;
+  readonly runCount: number;
+  readonly errorCount: number;
+}
+
+export interface SummarizeWorkProcessOptions {
+  /** 外置尾部正文正在流式/收尾输出（已提升出 assistantHistoryRows）时同步告知过程头。 */
+  readonly isDraftingResponse?: boolean;
 }
 
 /** 只有包含工具调用、思考过程或子代理的工作段才进入定高过程窗，纯文本问答保持裸流展示。 */
@@ -413,14 +422,19 @@ function formatActiveToolProcessLabel(row: ToolCallRow, isZh: boolean): string {
   return target ? `${verb} ${target}` : verb;
 }
 
-/** 汇总单轮工作过程步数与当前活动步骤标题，供定高过程窗顶部状态栏展示。 */
+/** 汇总单轮工作过程步数、工具分类计数、失败数与当前活动步骤标题，供定高过程窗顶部状态栏展示。 */
 export function summarizeWorkProcess(
   rows: readonly AssistantWorkRow[],
   locale = "zh-CN",
+  options?: SummarizeWorkProcessOptions,
 ): WorkProcessSummary {
   const isZh = locale.toLowerCase().startsWith("zh");
   let toolAndSubagentCount = 0;
   let reasoningCount = 0;
+  let readCount = 0;
+  let editCount = 0;
+  let runCount = 0;
+  let errorCount = 0;
   let activeRow: AssistantWorkRow | undefined;
   let lastToolOrReasoning: AssistantWorkRow | undefined;
 
@@ -428,12 +442,22 @@ export function summarizeWorkProcess(
     if (row.kind === "toolCall") {
       toolAndSubagentCount += 1;
       lastToolOrReasoning = row;
+      const category = getAssistantSummaryToolCategory(row);
+      if (category === "explore") readCount += 1;
+      else if (category === "change") editCount += 1;
+      else if (category === "run" || category === "session") runCount += 1;
+      if (row.status === "error") {
+        errorCount += 1;
+      }
       if (row.status === "running" || row.status === "inputStreaming") {
         activeRow = row;
       }
     } else if (row.kind === "subagent") {
       toolAndSubagentCount += 1;
       lastToolOrReasoning = row;
+      if (row.status === "failed") {
+        errorCount += 1;
+      }
       if (row.status === "running") {
         activeRow = row;
       }
@@ -443,11 +467,16 @@ export function summarizeWorkProcess(
       if (row.state === "streaming") {
         activeRow = row;
       }
+    } else if (row.kind === "assistantText" && row.state === "streaming") {
+      // Bugfix：此前循环未将流式 assistantText 标为 activeRow，导致思考/工具完成后开始输出正文时
+      // targetRow 仍回退到 lastToolOrReasoning，过程头误留在「正在思考」；同时正文不计入 stepCount。
+      activeRow = row;
     }
   }
 
   const stepCount = toolAndSubagentCount > 0 ? toolAndSubagentCount : reasoningCount;
-  const targetRow = activeRow ?? lastToolOrReasoning ?? rows.at(-1);
+  const targetRow =
+    activeRow ?? (options?.isDraftingResponse ? undefined : (lastToolOrReasoning ?? rows.at(-1)));
   let activeLabel: string | null = null;
   if (targetRow) {
     if (targetRow.kind === "toolCall") {
@@ -459,8 +488,10 @@ export function summarizeWorkProcess(
     } else if (targetRow.kind === "assistantText") {
       activeLabel = isZh ? "正在整理回复" : "Drafting response";
     }
+  } else if (options?.isDraftingResponse) {
+    activeLabel = isZh ? "正在整理回复" : "Drafting response";
   }
-  return { stepCount, activeLabel };
+  return { stepCount, activeLabel, readCount, editCount, runCount, errorCount };
 }
 
 /** 长任务窗口切片：默认仅渲染尾部最近 N 条，避免 50~100+ 步长任务把 DOM 撑爆。 */

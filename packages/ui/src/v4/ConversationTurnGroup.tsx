@@ -315,23 +315,35 @@ const PROCESS_WINDOW_ITEM_STYLE: React.CSSProperties = {
   containIntrinsicSize: "auto 28px",
 };
 
+interface ProcessWindowGroupEntry {
+  readonly key: string;
+  readonly group: { key: string; items: ConversationAssistantWorkRenderItem[] };
+}
+
 function BoundedProcessScrollList({
-  items,
+  entries,
+  totalItemCount,
   active,
-  renderItem,
+  renderEntry,
 }: {
-  items: readonly ConversationAssistantWorkRenderItem[];
+  entries: readonly ProcessWindowGroupEntry[];
+  totalItemCount: number;
   active: boolean;
-  renderItem: (item: ConversationAssistantWorkRenderItem) => React.ReactNode;
+  renderEntry: (entry: ProcessWindowGroupEntry) => React.ReactNode;
 }) {
   const { locale } = useZCodeIntl();
   const isZh = locale.toLowerCase().startsWith("zh");
   const [showAllSteps, setShowAllSteps] = useState(false);
-  const { visibleItems, hiddenCount } = useMemo(
-    () => sliceVisibleProcessItems(items, showAllSteps),
-    [items, showAllSteps],
+  const { visibleItems: visibleEntries, hiddenCount } = useMemo(
+    () => sliceVisibleProcessItems(entries, showAllSteps),
+    [entries, showAllSteps],
   );
-  const scroll = useBottomFollowingScroll(active, items.length);
+  const hiddenStepCount = useMemo(
+    () =>
+      entries.slice(0, hiddenCount).reduce((total, entry) => total + entry.group.items.length, 0),
+    [entries, hiddenCount],
+  );
+  const scroll = useBottomFollowingScroll(active, `${entries.length}:${totalItemCount}`);
 
   return (
     <div
@@ -340,26 +352,28 @@ function BoundedProcessScrollList({
       data-scroll-mask={scroll.maskData}
       onScroll={scroll.onScroll}
       style={scroll.maskStyle}
-      className="max-h-[340px] overflow-y-auto pr-1 text-ui-base"
+      className="max-h-[340px] overflow-x-hidden overflow-y-auto pr-1 text-ui-base"
     >
       <div
         ref={scroll.contentRef}
         className="relative ml-1.5 flex flex-col gap-1.5 border-l border-[var(--color-border)]/60 py-0.5 pl-3.5"
         data-conversation-work-items="process-window"
       >
-        {hiddenCount > 0 ? (
+        {hiddenStepCount > 0 ? (
           <button
             type="button"
             onClick={() => setShowAllSteps(true)}
             className="self-start rounded-md px-2 py-0.5 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
             data-work-process-expand-earlier="true"
           >
-            {isZh ? `展开更早的 ${hiddenCount} 条步骤` : `Show ${hiddenCount} earlier steps`}
+            {isZh
+              ? `展开更早的 ${hiddenStepCount} 条步骤`
+              : `Show ${hiddenStepCount} earlier steps`}
           </button>
         ) : null}
-        {visibleItems.map((item) => (
-          <div key={item.key} style={PROCESS_WINDOW_ITEM_STYLE} className="min-w-0">
-            {renderItem(item)}
+        {visibleEntries.map((entry) => (
+          <div key={entry.key} style={PROCESS_WINDOW_ITEM_STYLE} className="min-w-0">
+            {renderEntry(entry)}
           </div>
         ))}
       </div>
@@ -382,15 +396,17 @@ function ConversationAssistantWorkContent({
   const { intl } = useZCodeIntl();
   const summaryBoundary = useContext(SummaryGroupBoundaryContext);
   const useProcessWindow = historyContainer?.processWindow === true;
-  const groups = useMemo(
-    () => (useProcessWindow ? [] : groupConsecutiveAssistantSummaries(items)),
-    [items, useProcessWindow],
-  );
+  // Bugfix：过程窗内同样启用连续摘要分组，避免长串只读/检索工具平铺撑满 340px 窗口并过早触发 40 项裁剪。
+  const groups = useMemo(() => groupConsecutiveAssistantSummaries(items), [items]);
   const groupKeys = useContinuousGroupKeys(groups, (group) => ({
     kind: "summary",
     rowIds: group.items.map((item) => item.row.rowId),
     key: group.items.length < 2 ? group.items[0]!.key : undefined,
   }));
+  const groupEntries = useMemo<ProcessWindowGroupEntry[]>(
+    () => groups.map((group, index) => ({ key: groupKeys[index] ?? group.key, group })),
+    [groupKeys, groups],
+  );
   // history 外壳不能在这层投影前创建：当 CUA 消费原 message
   // 或运行中 shell 被延迟分类时，会留下 pt-5 和空的 gap-4 容器。只有确认
   // 内层存在可渲染项后才创建 CollapsibleContent，让外壳与内容一起消失。
@@ -411,6 +427,61 @@ function ConversationAssistantWorkContent({
       <ConversationAgentToolCallRow key={item.key} item={item} context={context} />
     );
 
+  const renderGroupEntry = ({ key, group }: ProcessWindowGroupEntry) => {
+    if (group.items.length < 2) return renderItem(group.items[0]!);
+    const last = group.items.at(-1)!;
+    const active = getActiveAssistantSummaryItem(group.items);
+    const current = active ?? last;
+    const iconItem = getAssistantSummaryIconItem(group.items);
+    // 文案与组头共用结构闭合条件，不能以子工具是否运行判断完成。
+    const completed = !(
+      summaryBoundary.taskRunning && summaryBoundary.tailRowId === last.row.rowId
+    );
+    const statistics = formatAssistantSummaryStatistics(
+      group.items,
+      intl,
+      context.workspacePath,
+      completed,
+    );
+    const changes = getAssistantSummaryChangeFiles(group.items, context.workspacePath);
+    return (
+      <ConsecutiveSummaryGroup
+        key={key}
+        statistics={statistics}
+        collapsedStatistics={
+          changes ? (
+            <CollapsedChangeSummary
+              files={changes.files}
+              label={
+                changes.files.length === 1 && changes.unresolved === 0
+                  ? intl.formatMessage({
+                      id: completed
+                        ? "chat.summaryGroup.change.completed.label"
+                        : "chat.summaryGroup.change.label",
+                    })
+                  : statistics
+              }
+              basePath={context.workspacePath}
+              onOpenFile={
+                context.onOpenCodeViewer
+                  ? (file) => context.onOpenCodeViewer?.(buildEditCodeViewerSource(file))
+                  : undefined
+              }
+            />
+          ) : undefined
+        }
+        lastRowId={last.row.rowId}
+        hasActiveItem={active !== undefined}
+        contentKey={current.key}
+        refreshVersion={current.row}
+        statisticsIcon={iconItem ? renderItem(iconItem) : undefined}
+        summary={renderItem(current)}
+      >
+        {group.items.map(renderItem)}
+      </ConsecutiveSummaryGroup>
+    );
+  };
+
   if (historyContainer && useProcessWindow) {
     return (
       <CollapsibleContent
@@ -420,9 +491,10 @@ function ConversationAssistantWorkContent({
       >
         <div className="pt-2">
           <BoundedProcessScrollList
-            items={items}
+            entries={groupEntries}
+            totalItemCount={items.length}
             active={historyContainer.open}
-            renderItem={renderItem}
+            renderEntry={renderGroupEntry}
           />
         </div>
       </CollapsibleContent>
@@ -431,60 +503,7 @@ function ConversationAssistantWorkContent({
 
   const content = (
     <div className="flex flex-col gap-1" data-conversation-work-items>
-      {groups.map((group, index) => {
-        if (group.items.length < 2) return renderItem(group.items[0]!);
-        const last = group.items.at(-1)!;
-        const active = getActiveAssistantSummaryItem(group.items);
-        const current = active ?? last;
-        const iconItem = getAssistantSummaryIconItem(group.items);
-        // 文案与组头共用结构闭合条件，不能以子工具是否运行判断完成。
-        const completed = !(
-          summaryBoundary.taskRunning && summaryBoundary.tailRowId === last.row.rowId
-        );
-        const statistics = formatAssistantSummaryStatistics(
-          group.items,
-          intl,
-          context.workspacePath,
-          completed,
-        );
-        const changes = getAssistantSummaryChangeFiles(group.items, context.workspacePath);
-        return (
-          <ConsecutiveSummaryGroup
-            key={groupKeys[index]}
-            statistics={statistics}
-            collapsedStatistics={
-              changes ? (
-                <CollapsedChangeSummary
-                  files={changes.files}
-                  label={
-                    changes.files.length === 1 && changes.unresolved === 0
-                      ? intl.formatMessage({
-                          id: completed
-                            ? "chat.summaryGroup.change.completed.label"
-                            : "chat.summaryGroup.change.label",
-                        })
-                      : statistics
-                  }
-                  basePath={context.workspacePath}
-                  onOpenFile={
-                    context.onOpenCodeViewer
-                      ? (file) => context.onOpenCodeViewer?.(buildEditCodeViewerSource(file))
-                      : undefined
-                  }
-                />
-              ) : undefined
-            }
-            lastRowId={last.row.rowId}
-            hasActiveItem={active !== undefined}
-            contentKey={current.key}
-            refreshVersion={current.row}
-            statisticsIcon={iconItem ? renderItem(iconItem) : undefined}
-            summary={renderItem(current)}
-          >
-            {group.items.map(renderItem)}
-          </ConsecutiveSummaryGroup>
-        );
-      })}
+      {groupEntries.map(renderGroupEntry)}
     </div>
   );
 
@@ -681,6 +700,24 @@ function LiveRunningDuration({ initialElapsedMs }: { initialElapsedMs: number })
   );
 }
 
+function formatWorkProcessBreakdown(
+  summary: WorkProcessSummary | undefined,
+  isZh: boolean,
+): string | null {
+  if (!summary) return null;
+  const parts: string[] = [];
+  if (summary.readCount > 0) {
+    parts.push(isZh ? `读取 ${summary.readCount}` : `${summary.readCount} read`);
+  }
+  if (summary.editCount > 0) {
+    parts.push(isZh ? `编辑 ${summary.editCount}` : `${summary.editCount} edit`);
+  }
+  if (summary.runCount > 0) {
+    parts.push(isZh ? `执行 ${summary.runCount}` : `${summary.runCount} run`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function AssistantHistoryStatus({
   segment,
   open,
@@ -717,6 +754,9 @@ function AssistantHistoryStatus({
       ? formatConversationWorkDuration(highspeedMeta.savedDurationMs, intl, locale)
       : null;
   const stepCount = processSummary?.stepCount ?? 0;
+  const errorCount = processSummary?.errorCount ?? 0;
+  const breakdownLabel =
+    !runningProcess && stepCount > 0 ? formatWorkProcessBreakdown(processSummary, isZh) : null;
   const label =
     segment.workStatus?.state === "interrupted"
       ? stepCount > 0
@@ -778,6 +818,14 @@ function AssistantHistoryStatus({
         >
           {label}
         </span>
+        {breakdownLabel ? (
+          <span
+            data-work-process-breakdown="true"
+            className="shrink-0 tabular-nums text-ui-sm text-foreground-subtlest"
+          >
+            · {breakdownLabel}
+          </span>
+        ) : null}
         {runningProcess ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 text-ui-sm text-foreground-subtlest">
             <LiveRunningDuration initialElapsedMs={segment.workStatus?.durationMs ?? 0} />
@@ -786,6 +834,14 @@ function AssistantHistoryStatus({
                 · {isZh ? `${stepCount} 步` : `${stepCount} steps`}
               </span>
             ) : null}
+          </span>
+        ) : null}
+        {errorCount > 0 ? (
+          <span
+            data-work-process-errors={String(errorCount)}
+            className="inline-flex shrink-0 items-center rounded-full border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-ui-xs font-medium leading-none tabular-nums text-destructive"
+          >
+            {isZh ? `${errorCount} 项失败` : `${errorCount} failed`}
           </span>
         ) : null}
         {showChevron ? (
@@ -915,10 +971,21 @@ function ConversationWorkSegmentFlow({
     () => hasWorkProcessActivity(segment.assistantHistoryRows),
     [segment.assistantHistoryRows],
   );
+  // 尾部流式正文已提升到过程窗外渲染；运行中将其同步传入 summarizeWorkProcess，
+  // 使过程头在思考/工具完成后立即切换为「正在整理回复 / Drafting response」。
+  const lastFlowItem = segment.flowItems.at(-1);
+  const isDraftingResponse =
+    turnRunning &&
+    (segment.flowItems.some(
+      (item) => item.kind === "assistantText" && item.row.state === "streaming",
+    ) ||
+      lastFlowItem?.kind === "assistantText");
   const processSummary = useMemo(
     () =>
-      hasProcessActivity ? summarizeWorkProcess(segment.assistantHistoryRows, locale) : undefined,
-    [hasProcessActivity, locale, segment.assistantHistoryRows],
+      hasProcessActivity
+        ? summarizeWorkProcess(segment.assistantHistoryRows, locale, { isDraftingResponse })
+        : undefined,
+    [hasProcessActivity, isDraftingResponse, locale, segment.assistantHistoryRows],
   );
   const runningProcess =
     turnRunning && hasProcessActivity && segment.workStatus?.state === "running";

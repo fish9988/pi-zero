@@ -179,10 +179,17 @@ export function buildConversationTurnWorkSegments(options: {
     const productLatestAssistantTextRow = options.latestAssistantTextRow
       ? segmentFlowRows.find((row) => row.rowId === options.latestAssistantTextRow?.rowId)
       : undefined;
+    // Bugfix：运行中若仅在 segmentCompleted 时才提升尾部 assistantText，在定高过程窗启用后
+    // 流式最终正文会被关进 BoundedProcessScrollList（限高 340px + 左导线），直到 agent_end
+    // 才瞬间弹出。这里对尾部非空正文即时提升为 visibleAssistantTextRow 在过程窗外流式渲染，
+    // 同时保留 latestAssistantTextRow 仅在终态下发，避免动作栏、预览卡与 PPTX 自动打开中途闪烁；
+    // 若模型随后再调用新工具，lastSegmentFlowRow 变为 toolCall，中间正文会自动回收入过程窗。
     const visibleAssistantTextRow =
       productLatestAssistantTextRow && isAssistantTextRow(productLatestAssistantTextRow)
         ? productLatestAssistantTextRow
-        : segmentCompleted && lastSegmentFlowRow && isAssistantTextRow(lastSegmentFlowRow)
+        : lastSegmentFlowRow &&
+            isAssistantTextRow(lastSegmentFlowRow) &&
+            (segmentCompleted || lastSegmentFlowRow.text.trim().length > 0)
           ? lastSegmentFlowRow
           : undefined;
     const visibleAssistantIndex = visibleAssistantTextRow
