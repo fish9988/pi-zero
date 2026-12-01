@@ -158,6 +158,9 @@ export const CodeBlockContainer = ({
       className,
     )}
     data-language={language}
+    // 对齐 Streamdown 代码块选择器：MessageResponse 用自研 CodeBlock 替代了内置渲染器，
+    // 补齐 data-streamdown 标识后，主题圆角、描边与自定义 CSS 片段才能生效。
+    data-streamdown="code-block"
     style={{
       containIntrinsicSize: "auto 200px",
       contentVisibility: "auto",
@@ -189,6 +192,7 @@ export const CodeBlockHeader = ({
 
   return (
     <div
+      data-streamdown="code-block-header"
       className={cn(
         "flex items-center justify-between gap-3 px-3 py-2 text-ui-base text-muted-foreground",
         className,
@@ -340,6 +344,7 @@ export const CodeBlock = ({
           // Mermaid 直接融入消息背景，不能继承普通代码块的底板。
           shouldRenderMermaid && "rounded-none border-0 bg-transparent",
         )}
+        data-streamdown={shouldRenderMermaid ? "mermaid-block" : "code-block"}
         language={language}
         {...props}
       >

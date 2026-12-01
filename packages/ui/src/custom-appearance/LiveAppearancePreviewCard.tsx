@@ -81,6 +81,7 @@ export function LiveAppearancePreviewCard({
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div
             data-conversation-selectable="true"
+            data-conversation-markdown="true"
             className="min-w-0 flex-1 space-y-1 text-foreground"
             style={{
               fontFamily: config.fonts.enabled

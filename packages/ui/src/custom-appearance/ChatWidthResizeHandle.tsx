@@ -17,9 +17,7 @@ export function ChatWidthResizeHandle({
   const enableResizeHandle = useCustomAppearanceStore(
     (state) => state.config.layout.enableResizeHandle,
   );
-  const chatMaxWidthPx = useCustomAppearanceStore(
-    (state) => state.config.layout.chatMaxWidthPx,
-  );
+  const chatMaxWidthPx = useCustomAppearanceStore((state) => state.config.layout.chatMaxWidthPx);
   const setChatMaxWidthPx = useCustomAppearanceStore((state) => state.setChatMaxWidthPx);
 
   const [hovered, setHovered] = useState(false);
@@ -30,6 +28,7 @@ export function ChatWidthResizeHandle({
     startX: number;
     startWidth: number;
     lastWidth: number;
+    moved: boolean;
   } | null>(null);
 
   const clearHoverTimer = useCallback(() => {
@@ -80,6 +79,7 @@ export function ChatWidthResizeHandle({
         startX: event.clientX,
         startWidth,
         lastWidth: startWidth,
+        moved: false,
       };
       setDragging(true);
       setLiveWidthPx(startWidth);
@@ -93,10 +93,12 @@ export function ChatWidthResizeHandle({
         const current = dragRef.current;
         if (!current) return;
         const deltaX = moveEvent.clientX - current.startX;
+        if (deltaX === 0 && !current.moved) return;
         const rawNext = current.startWidth - deltaX * 2;
         const clamped = Math.round(
           Math.min(CHAT_WIDTH_MAX_PX, Math.max(CHAT_WIDTH_MIN_PX, rawNext)),
         );
+        current.moved = true;
         current.lastWidth = clamped;
         setLiveWidthPx(clamped);
         document.documentElement.style.setProperty("--zcode-chat-max-width", `${clamped}px`);
@@ -116,8 +118,24 @@ export function ChatWidthResizeHandle({
         setHovered(false);
         setLiveWidthPx(null);
 
-        if (current) {
+        if (current?.moved) {
           setChatMaxWidthPx(current.lastWidth);
+          // Bugfix：清理拖拽期间写入 html 的内联 --zcode-chat-max-width，避免内联优先级
+          // 永久覆盖样式表中的设置页预设/滑杆值。若新值与 store 相同或尚未触发同步，兜底在下一帧清除。
+          if (current.lastWidth === chatMaxWidthPx) {
+            document.documentElement.style.removeProperty("--zcode-chat-max-width");
+          } else {
+            window.requestAnimationFrame(() => {
+              if (!dragRef.current) {
+                document.documentElement.style.removeProperty("--zcode-chat-max-width");
+              }
+            });
+          }
+        } else {
+          document.documentElement.style.removeProperty("--zcode-chat-max-width");
+          if (chatMaxWidthPx === null) {
+            document.documentElement.removeAttribute("data-zcode-custom-width");
+          }
         }
       };
 
@@ -125,7 +143,7 @@ export function ChatWidthResizeHandle({
       window.addEventListener("pointerup", finishDrag);
       window.addEventListener("pointercancel", finishDrag);
     },
-    [measureCurrentWidth, setChatMaxWidthPx],
+    [chatMaxWidthPx, measureCurrentWidth, setChatMaxWidthPx],
   );
 
   const handleDoubleClick = useCallback(
@@ -133,6 +151,7 @@ export function ChatWidthResizeHandle({
       event.preventDefault();
       event.stopPropagation();
       document.documentElement.style.removeProperty("--zcode-chat-max-width");
+      document.documentElement.removeAttribute("data-zcode-custom-width");
       setChatMaxWidthPx(null);
       setLiveWidthPx(null);
     },

@@ -1377,6 +1377,7 @@ export function buildMessageStreamdownRenderKey(params: {
   fontSizePx: number;
   renderZCodeFileCitations?: boolean;
   sessionId?: string;
+  showLineNumbers?: boolean;
   workspacePath?: string;
   workspaceHomePath?: string;
   workspaceIdentity?: string;
@@ -1390,6 +1391,7 @@ export function buildMessageStreamdownRenderKey(params: {
     params.attachmentReaderEpoch ?? 0,
     params.codeBlockTheme,
     params.fontSizePx,
+    params.showLineNumbers ? "ln" : "no-ln",
     params.wrapLongLines ? "wrap" : "scroll",
     params.renderZCodeFileCitations ? "citations" : "plain",
     params.workspacePath ?? "",
@@ -2039,6 +2041,7 @@ export const MessageResponse = memo(
           fontSizePx: codePreviewSettings.fontSizePx,
           renderZCodeFileCitations,
           sessionId,
+          showLineNumbers: codePreviewSettings.showLineNumbers,
           workspacePath,
           workspaceHomePath,
           workspaceIdentity,
@@ -2049,6 +2052,7 @@ export const MessageResponse = memo(
     }, [
       codeBlockTheme,
       codePreviewSettings.fontSizePx,
+      codePreviewSettings.showLineNumbers,
       wrapLongLines,
       forceCodeWrap,
       renderZCodeFileCitations,
@@ -2203,6 +2207,8 @@ export const MessageResponse = memo(
               fontSizePx={codePreviewSettings.fontSizePx}
               language={language}
               renderMermaid={!renderStreaming}
+              // Bugfix：外观设置中的「显示代码行号」此前仅传给文件/Diff 预览，漏传对话 Markdown 代码块。
+              showLineNumbers={codePreviewSettings.showLineNumbers}
               theme={codeBlockTheme}
               appTheme={theme}
               wrapLongLines={wrapLongLines}
@@ -2229,6 +2235,7 @@ export const MessageResponse = memo(
       [
         codeBlockTheme,
         codePreviewSettings.fontSizePx,
+        codePreviewSettings.showLineNumbers,
         wrapLongLines,
         forceCodeWrap,
         onOpenFileLink,

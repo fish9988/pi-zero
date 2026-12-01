@@ -140,44 +140,44 @@ function buildAppearanceCss(config: CustomAppearanceConfig, resolvedMode: Custom
 
     if (config.enableCustomColors) {
       blocks.push(
-        `/* Markdown 阅读层次与代码块精致表面 */
-[data-conversation-selectable="true"] :is(h1, h2, h3, h4, h5, h6) {
+        `/* Markdown 阅读层次与代码块精致表面（仅作用于正文 Markdown，避免串入工具卡与思考日志） */
+[data-conversation-markdown="true"] :is(h1, h2, h3, h4, h5, h6) {
   color: var(--color-markdown-heading);
   letter-spacing: -0.012em;
 }
-[data-conversation-selectable="true"] :is(strong, b) {
+[data-conversation-markdown="true"] :is(strong, b) {
   color: var(--color-markdown-strong);
 }
-[data-conversation-selectable="true"] a {
+[data-conversation-markdown="true"] a {
   color: var(--color-markdown-link);
   text-underline-offset: 3px;
 }
-[data-conversation-selectable="true"] :not(pre) > code {
+[data-conversation-markdown="true"] :not(pre) > code {
   color: var(--color-markdown-inline-code-fg);
   background-color: var(--color-markdown-inline-code-bg);
   border-radius: 5px;
   padding: 0.1em 0.38em;
 }
-[data-conversation-selectable="true"] blockquote {
+[data-conversation-markdown="true"] blockquote {
   color: var(--color-markdown-quote);
   border-left: 2.5px solid color-mix(in srgb, var(--color-foreground) 22%, transparent);
   background-color: color-mix(in srgb, var(--color-foreground) ${isDark ? "4.5%" : "3.5%"}, transparent);
   border-radius: 0 8px 8px 0;
   padding: 0.45rem 0.85rem;
 }
-[data-conversation-selectable="true"] :is(ul, ol) > li::marker {
+[data-conversation-markdown="true"] :is(ul, ol) > li::marker {
   color: color-mix(in srgb, var(--color-foreground) 42%, transparent);
 }
-[data-conversation-selectable="true"] th {
+[data-conversation-markdown="true"] th {
   color: var(--color-markdown-heading);
   background-color: color-mix(in srgb, var(--color-foreground) 3.5%, transparent);
 }
 [data-streamdown="code-block"],
-[data-conversation-selectable="true"] pre {
+[data-conversation-markdown="true"] pre {
   border-radius: 10px;
   border-color: color-mix(in srgb, var(--color-foreground) ${isDark ? "11%" : "9%"}, transparent);
 }
-[data-streamdown="code-block"] > div:first-child {
+[data-streamdown="code-block"] > [data-streamdown="code-block-header"] {
   background-color: color-mix(in srgb, var(--color-foreground) ${isDark ? "4%" : "2.5%"}, transparent);
 }
 /* 极简细腻滚动条 */
@@ -392,27 +392,35 @@ function buildAppearanceCss(config: CustomAppearanceConfig, resolvedMode: Custom
       blocks.push(`:root:root {\n  --zcode-chat-strong-weight: ${resolvedStrongWeight};\n}`);
     }
 
+    // Bugfix：此前绑定 [data-conversation-selectable="true"] 会将衬线体和大号行高串入工具卡与思考块；
+    // 改为仅作用于正文 Markdown、用户气泡和输入框。
     blocks.push(
-      `[data-conversation-selectable="true"],\n[data-conversation-selectable="true"] p,\n[data-conversation-selectable="true"] li,\n[data-conversation-selectable="true"] blockquote,\n[data-conversation-selectable="true"] td,\n[data-conversation-selectable="true"] th,\n[data-v4-user-input-bubble="true"],\n[data-testid="v4-composer-input"],\n[data-testid="v4-composer-input"] [contenteditable="true"] {\n  ${chatProps.join("\n  ")}\n}\n[data-conversation-selectable="true"] :is(strong, b, h1, h2, h3, h4, h5, h6) {\n  font-weight: ${resolvedStrongWeight};\n}\n[data-conversation-selectable="true"] :is(code, pre, kbd, samp) {\n  font-family: var(--font-mono);\n}\n[data-conversation-selectable="true"] :not(pre) > code {\n  font-size: 0.92em;\n}`,
+      `[data-conversation-markdown="true"],\n[data-conversation-markdown="true"] p,\n[data-conversation-markdown="true"] li,\n[data-conversation-markdown="true"] blockquote,\n[data-conversation-markdown="true"] td,\n[data-conversation-markdown="true"] th,\n[data-v4-user-input-bubble="true"],\n[data-testid="v4-composer-input"],\n[data-testid="v4-composer-input"] [contenteditable="true"] {\n  ${chatProps.join("\n  ")}\n}\n[data-conversation-markdown="true"] :is(strong, b, h1, h2, h3, h4, h5, h6) {\n  font-weight: ${resolvedStrongWeight};\n}\n[data-conversation-markdown="true"] :is(code, pre, kbd, samp) {\n  font-family: var(--font-mono);\n}\n[data-conversation-markdown="true"] :not(pre) > code {\n  font-size: 0.92em;\n}`,
     );
   }
 
+  // Bugfix：始终下发由 :root[data-zcode-custom-width="true"] 门控的宽度规则，
+  // 让用户从默认「自动」态首次拖拽边缘手柄时立即实时缩放；同时在 >=864px 保留 6rem 边距，
+  // 避免宽屏预设与左侧 ConversationTurnNavigator 导航条重叠。
   if (config.layout.chatMaxWidthPx !== null) {
-    const px = config.layout.chatMaxWidthPx;
-    blocks.push(
-      `:root:root {\n  --zcode-chat-max-width: ${px}px;\n}\n.chat-composer-region {\n  margin-inline: auto;\n}\n[data-v4-timeline-content-column="true"],\n[data-v4-composer-dock-content="true"]:not([data-centered-empty="true"]),\n[data-zcode-resize-frame="true"] {\n  max-width: min(calc(100% - 2rem), var(--zcode-chat-max-width)) !important;\n  width: 100% !important;\n}\n@container conversation (width >= 1280px) {\n  [data-v4-timeline-content-column="true"][class*="-translate-x-42"],\n  [data-v4-composer-dock-content="true"]:not([data-centered-empty="true"])[class*="-translate-x-42"],\n  [data-zcode-resize-frame="true"][class*="-translate-x-42"] {\n    max-width: min(calc(100% - 24rem), var(--zcode-chat-max-width)) !important;\n  }\n}`,
-    );
+    blocks.push(`:root:root {\n  --zcode-chat-max-width: ${config.layout.chatMaxWidthPx}px;\n}`);
   }
+  blocks.push(
+    `:root[data-zcode-custom-width="true"] .chat-composer-region {\n  margin-inline: auto;\n}\n:root[data-zcode-custom-width="true"] [data-v4-timeline-content-column="true"],\n:root[data-zcode-custom-width="true"] [data-v4-composer-dock-content="true"]:not([data-centered-empty="true"]),\n:root[data-zcode-custom-width="true"] [data-zcode-resize-frame="true"] {\n  max-width: min(calc(100% - 2rem), var(--zcode-chat-max-width)) !important;\n  width: 100% !important;\n}\n@container conversation (width >= 864px) {\n  :root[data-zcode-custom-width="true"] [data-v4-timeline-content-column="true"],\n  :root[data-zcode-custom-width="true"] [data-v4-composer-dock-content="true"]:not([data-centered-empty="true"]),\n  :root[data-zcode-custom-width="true"] [data-zcode-resize-frame="true"] {\n    max-width: min(calc(100% - 6rem), var(--zcode-chat-max-width)) !important;\n  }\n}\n@container conversation (width >= 1280px) {\n  :root[data-zcode-custom-width="true"] [data-v4-timeline-content-column="true"][class*="-translate-x-42"],\n  :root[data-zcode-custom-width="true"] [data-v4-composer-dock-content="true"]:not([data-centered-empty="true"])[class*="-translate-x-42"],\n  :root[data-zcode-custom-width="true"] [data-zcode-resize-frame="true"][class*="-translate-x-42"] {\n    max-width: min(calc(100% - 24rem), var(--zcode-chat-max-width)) !important;\n  }\n}`,
+  );
 
   if (config.layout.wideCodeBlocks) {
+    // Bugfix：Streamdown 流式模式会在块外包裹 display:contents 的 div，原 > div > p 在流式期间失配，
+    // 回合结束切 static 后才突然收窄；改为后代选择器并纳入标题，同时排除代码块与表格内部元素。
     blocks.push(
-      `[data-zcode-wide-code="true"] [data-conversation-selectable="true"] > div > p,\n[data-zcode-wide-code="true"] [data-conversation-selectable="true"] > div > ul,\n[data-zcode-wide-code="true"] [data-conversation-selectable="true"] > div > ol,\n[data-zcode-wide-code="true"] [data-conversation-selectable="true"] > div > blockquote {\n  max-width: 72ch;\n}`,
+      `[data-zcode-wide-code="true"] [data-conversation-markdown="true"] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {\n  max-width: 72ch;\n}\n[data-zcode-wide-code="true"] [data-conversation-markdown="true"] :is(pre, table, [data-streamdown="code-block"]) :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {\n  max-width: none;\n}`,
     );
   }
 
   if (config.layout.compactProcessCards) {
+    // Bugfix：紧凑模式降透明不应压暗正在运行的过程栏标题（含实时脉冲点与扫光态）。
     blocks.push(
-      `[data-zcode-compact-process="true"] [data-v4-turn-unit="true"] [data-slot="collapsible"] {\n  margin-block: 2px;\n}\n[data-zcode-compact-process="true"] [data-v4-turn-unit="true"] [data-slot="collapsible-trigger"] {\n  padding-block: 3px;\n  font-size: calc(var(--ui-font-size, 14px) - 2px);\n  opacity: 0.86;\n}`,
+      `[data-zcode-compact-process="true"] [data-v4-turn-unit="true"] [data-slot="collapsible"] {\n  margin-block: 2px;\n}\n[data-zcode-compact-process="true"] [data-v4-turn-unit="true"] [data-slot="collapsible-trigger"] {\n  padding-block: 3px;\n  font-size: calc(var(--ui-font-size, 14px) - 2px);\n  opacity: 0.86;\n}\n[data-zcode-compact-process="true"] [data-v4-turn-unit="true"] [data-work-process-header="running"] [data-slot="collapsible-trigger"] {\n  opacity: 1;\n}`,
     );
   }
 
@@ -513,6 +521,9 @@ export function applyCustomAppearanceToDocument(
   if (varsStyle.textContent !== nextVarsCss) {
     varsStyle.textContent = nextVarsCss;
   }
+  // 样式表已同步最新的 --zcode-chat-max-width；清除拖拽句柄遗留的内联变量，
+  // 保证外观设置页的宽度预设与滑杆始终生效且过渡无闪动。
+  root.style.removeProperty("--zcode-chat-max-width");
 
   const cssStyle = ensureStyleElement(USER_CSS_STYLE_ID);
   const nextUserCss = !safeModeActive && config.customCss.enabled ? config.customCss.code : "";

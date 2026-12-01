@@ -1609,8 +1609,14 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
           markdown/代码块正式渲染；streaming 模式对未闭合 markdown 容错。 */}
       {/* Bugfix：MessageResponse 只消费自身声明的 props，不会把 data-* 透传到真实 DOM，
           导致 assistant 正文虽然在 JSX 上标了 selectable，框选逻辑却永远找不到该区域。
-          selectable 语义必须放在稳定的 DOM 包装层上，完成态和 streaming 共用同一路径。 */}
-      <div ref={textElement} data-conversation-selectable="true" className="w-full text-ui-base">
+          selectable 语义必须放在稳定的 DOM 包装层上，完成态和 streaming 共用同一路径。
+          同时单独标注 data-conversation-markdown，将自定义正文排版与工具卡/思考块隔离。 */}
+      <div
+        ref={textElement}
+        data-conversation-selectable="true"
+        data-conversation-markdown="true"
+        className="w-full text-ui-base"
+      >
         <GenUiMessageResponse
           completed={row.state === "complete"}
           messageKey={`${row.rowId}:${row.entityId ?? ""}`}
