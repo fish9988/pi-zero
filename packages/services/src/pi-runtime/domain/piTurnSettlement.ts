@@ -84,6 +84,7 @@ export interface PiProjectorRuntimeState {
   readonly toolCallIdByContentIndex: Map<number, string>;
   readonly turnFileChanges: Map<string, PiTurnFileChangeEntry>;
   readonly fileChangesByTurnId: Map<string, V4ConversationFileChangesResult>;
+  readonly checkpointedTurnIds: Set<string>;
   readonly pendingExtensionUiById: Map<string, PiPendingExtensionUiMeta>;
   subagentRevision: number;
   readonly subagentRowIdByChildId: Map<string, number>;
@@ -285,6 +286,10 @@ export function buildTurnSettlementDeltas(
     if (header && header.kind === "turnHeader") {
       const closedSegments = closeOpenWorkSegments(state.activeWorkSegments, nowMs);
       const fileChanges = snapshotTurnFileChanges(state, header.turnId);
+      const canRewindFiles = Boolean(fileChanges && state.checkpointedTurnIds.has(header.turnId));
+      const nextActions = canRewindFiles
+        ? { ...header.actions, canRewindFiles: true as const }
+        : header.actions;
       deltas.push({
         op: "row.upserted",
         row: {
@@ -295,6 +300,7 @@ export function buildTurnSettlementDeltas(
           outputTokens: state.turnOutputTokens,
           ...(closedSegments ? { workSegments: closedSegments } : {}),
           ...(fileChanges ? { fileChanges } : {}),
+          ...(nextActions ? { actions: nextActions } : {}),
         },
       });
     }
@@ -349,6 +355,12 @@ export function buildDequeuedUserTurnDeltas(
     if (prevHeader && prevHeader.kind === "turnHeader" && prevHeader.state === "running") {
       const closedSegments = closeOpenWorkSegments(state.activeWorkSegments, nowMs);
       const fileChanges = snapshotTurnFileChanges(state, prevHeader.turnId);
+      const canRewindFiles = Boolean(
+        fileChanges && state.checkpointedTurnIds.has(prevHeader.turnId),
+      );
+      const nextActions = canRewindFiles
+        ? { ...prevHeader.actions, canRewindFiles: true as const }
+        : prevHeader.actions;
       deltas.push({
         op: "row.upserted",
         row: {
@@ -359,6 +371,7 @@ export function buildDequeuedUserTurnDeltas(
           outputTokens: state.turnOutputTokens,
           ...(closedSegments ? { workSegments: closedSegments } : {}),
           ...(fileChanges ? { fileChanges } : {}),
+          ...(nextActions ? { actions: nextActions } : {}),
         },
       });
     }
@@ -480,6 +493,7 @@ export function applyHydratedReplacementToState(
   }
   state.fileChangesByTurnId.clear();
   for (const [k, v] of hydrated.fileChangesByTurnId) state.fileChangesByTurnId.set(k, v);
+  state.checkpointedTurnIds.clear();
   state.pendingExtensionUiById.clear();
   resetTurnTransientTracking(state);
   state.activeTurnHeaderRowId = null;
@@ -499,6 +513,54 @@ export function applyHydratedReplacementToState(
     usage: hydrated.usage,
     rows: hydrated.rows,
   });
+}
+
+export function buildMarkTurnHasCheckpointDeltas(
+  state: PiProjectorRuntimeState,
+  turnId: string,
+): ConversationDelta[] {
+  state.checkpointedTurnIds.add(turnId);
+  const header = state
+    .getAllRows()
+    .find((row): row is TurnHeaderRow => row.kind === "turnHeader" && row.turnId === turnId);
+  if (!header || !header.fileChanges || header.fileChanges.state === "reverted") return [];
+  if (header.actions?.canRewindFiles) return [];
+  return [
+    {
+      op: "row.upserted",
+      row: { ...header, actions: { ...header.actions, canRewindFiles: true } },
+    },
+  ];
+}
+
+export function buildMarkTurnFilesRevertedDeltas(
+  state: PiProjectorRuntimeState,
+  turnIds: readonly string[],
+): ConversationDelta[] {
+  const targetSet = new Set(turnIds);
+  const deltas: ConversationDelta[] = [];
+  for (const row of state.getAllRows()) {
+    if (row.kind !== "turnHeader" || !targetSet.has(row.turnId)) continue;
+    state.checkpointedTurnIds.delete(row.turnId);
+    const stored = state.fileChangesByTurnId.get(row.turnId);
+    if (stored) {
+      state.fileChangesByTurnId.set(row.turnId, { ...stored, state: "reverted" });
+    }
+    const { canRewindFiles: _removed, ...restActions } = row.actions ?? {};
+    const nextActions = Object.keys(restActions).length > 0 ? restActions : undefined;
+    const { actions: _prevActions, ...restRow } = row;
+    deltas.push({
+      op: "row.upserted",
+      row: {
+        ...restRow,
+        ...(row.fileChanges
+          ? { fileChanges: { ...row.fileChanges, state: "reverted" as const } }
+          : {}),
+        ...(nextActions ? { actions: nextActions } : {}),
+      },
+    });
+  }
+  return deltas;
 }
 
 /** 构造模型/思考档位切换所需的配置补丁与可选 `modelChange` 分隔行增量。 */

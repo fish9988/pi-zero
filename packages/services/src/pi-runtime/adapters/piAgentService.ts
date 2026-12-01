@@ -30,6 +30,7 @@ import type { PiAgentService, PiAgentServiceOptions } from "#src/pi-runtime/cont
 import { createCommandAck } from "#src/pi-runtime/domain/piSnapshotFactory.js";
 import { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
 import { probeDynamicPiCommands } from "#src/pi-runtime/adapters/piModelSync.js";
+import { runPiWorkspaceGenerateText } from "#src/pi-runtime/adapters/piOneShotTextRunner.js";
 import { buildDiskSummaryLegacySessionInfo } from "#src/pi-runtime/adapters/piSessionHydration.js";
 import { createPiUnsupportedAgentMethods } from "#src/pi-runtime/adapters/piUnsupportedMethods.js";
 import { PiWorkspaceHub, commandCacheKey } from "#src/pi-runtime/adapters/piWorkspaceHub.js";
@@ -60,6 +61,7 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
     platform: options.platform,
     managedRuntimeDir: options.managedRuntimeDir,
     isBuiltinAskQuestionEnabled: options.isBuiltinAskQuestionEnabled,
+    gitCheckpointService: options.gitCheckpointService,
     idleProcessPolicy: options.idleProcessPolicy,
     onRuntimeLifecycle: (event) => {
       if (emittersDisposed) return;
@@ -261,6 +263,30 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
       }
       if (!controller) return { files: 0, additions: 0, deletions: 0, items: [] };
       return controller.getTurnFileChanges(params.target);
+    },
+
+    async conversationFileRewindPreviewV4(params) {
+      let controller = hub.getWorkspace(params)?.sessions.get(params.sessionId);
+      if (!controller) {
+        const bucket = hub.getOrCreateWorkspace(params);
+        controller = (await hub.tryHydrateDiskSession(bucket, params.sessionId)) ?? undefined;
+      }
+      if (!controller) {
+        return { canApply: false, safeFiles: [], unsafeFiles: [], ignoredFiles: [] };
+      }
+      return controller.previewFileRewind(params.target);
+    },
+
+    async supportsConversationQuoteComment() {
+      return true;
+    },
+
+    async generateWorkspaceText(params) {
+      return runPiWorkspaceGenerateText(params, {
+        env: options.env,
+        platform: options.platform,
+        managedRuntimeDir: options.managedRuntimeDir,
+      });
     },
 
     async listSessionSubagents(params) {

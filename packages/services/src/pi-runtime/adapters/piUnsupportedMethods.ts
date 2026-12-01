@@ -64,7 +64,6 @@ export type PiUnsupportedAgentMethods = Pick<
   | "getAppUsageStats"
   | "supportsWorktreeCwd"
   | "supportsExtensionInputSource"
-  | "supportsConversationQuoteComment"
   | "getTaskTokenUsage"
   | "readSessionMessages"
   | "readSessionDebug"
@@ -130,7 +129,6 @@ export type PiUnsupportedAgentMethods = Pick<
   | "runAutomationNow"
   | "listAutomationRuns"
   | "deleteAutomationRun"
-  | "generateWorkspaceText"
   | "testModelConnectivity"
   | "sendPrompt"
   | "compactSession"
@@ -161,7 +159,6 @@ export type PiUnsupportedAgentMethods = Pick<
   | "conversationWorkflowRunWorkspaceV4"
   | "conversationWorkflowRunNodeResultV4"
   | "backgroundBashOutputV4"
-  | "conversationFileRewindPreviewV4"
   | "onDynamicLocalTtftFacts"
   | "onDynamicConversationTelemetryFact"
   | "getContextComposition"
@@ -185,7 +182,6 @@ export function createPiUnsupportedAgentMethods(): PiUnsupportedAgentMethods {
     getAppUsageStats: async (params) => emptyAppUsageSnapshot(params.range, params.timeZone),
     supportsWorktreeCwd: async () => false,
     supportsExtensionInputSource: async () => false,
-    supportsConversationQuoteComment: async () => false,
     getTaskTokenUsage: async (params) => ({
       sessionId: params.sessionId,
       totalTokens: 0,
@@ -287,7 +283,6 @@ export function createPiUnsupportedAgentMethods(): PiUnsupportedAgentMethods {
     runAutomationNow: () => unsupported("runAutomationNow"),
     listAutomationRuns: async () => [],
     deleteAutomationRun: async () => {},
-    generateWorkspaceText: () => unsupported("generateWorkspaceText"),
     testModelConnectivity: () => unsupported("testModelConnectivity"),
     sendPrompt: () => unsupported("sendPrompt"),
     compactSession: () => unsupported("compactSession"),
@@ -321,7 +316,6 @@ export function createPiUnsupportedAgentMethods(): PiUnsupportedAgentMethods {
     conversationWorkflowRunWorkspaceV4: () => unsupported("conversationWorkflowRunWorkspaceV4"),
     conversationWorkflowRunNodeResultV4: () => unsupported("conversationWorkflowRunNodeResultV4"),
     backgroundBashOutputV4: () => unsupported("backgroundBashOutputV4"),
-    conversationFileRewindPreviewV4: () => unsupported("conversationFileRewindPreviewV4"),
     onDynamicLocalTtftFacts: () => RpcEvent.None,
     onDynamicConversationTelemetryFact: () => RpcEvent.None,
     getContextComposition: async () => null,

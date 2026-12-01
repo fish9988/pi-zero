@@ -107,7 +107,7 @@ export function computeSessionAvailability(
         : { allowed: false, reasonCode: running ? "guard.session.busy" : "guard.queue.empty" },
     pauseGoal: { allowed: false, reasonCode: "guard.goal.none" },
     resumeGoal: { allowed: false, reasonCode: "guard.goal.none" },
-    rewindFiles: { allowed: false, reasonCode: "guard.pi.rewindNotYetAvailable" },
+    rewindFiles: running ? { allowed: false, reasonCode: "guard.session.busy" } : { allowed: true },
   };
 }
 

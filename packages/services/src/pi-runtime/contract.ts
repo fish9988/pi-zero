@@ -2,6 +2,7 @@
  * pi-runtime 公开契约：发现结果、RPC 客户端接口、握手探针、V4 适配器选项与进程托管类型。
  * 跨模块调用方只允许从本契约或 index.ts 导入；严禁反向导入 adapters/ 以避免环依赖。
  */
+import type { IGitCheckpointService } from "#src/git/gitCheckpoint.js";
 import type { IZCodeAgentService, ZCodeAgentSessionTarget } from "#src/zcode-agent/zcodeAgent.js";
 import type {
   PiCommandInfo,
@@ -190,6 +191,8 @@ export interface PiAgentServiceOptions {
   readonly idleProcessPolicy?:
     | import("#src/pi-runtime/domain/piIdleEvictionPolicy.js").PiIdleProcessPolicyOptions
     | undefined;
+  /** 可选 Git 检查点服务：为每轮对话提供工作区文件快照预览与安全回滚（缺失或非 Git 仓库自动降级）。 */
+  readonly gitCheckpointService?: IGitCheckpointService | undefined;
 }
 
 export interface PiDiscoveredSessionRecord {

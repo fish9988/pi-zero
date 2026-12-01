@@ -72,10 +72,20 @@ export interface PiSessionTreeNode {
   readonly preview: string;
   readonly timestamp: number;
   readonly isActiveBranch: boolean;
+  /** 与 `isActiveBranch` 同义，标示节点是否位于当前活动分支。 */
+  readonly isOnActiveBranch?: boolean | undefined;
   readonly isLeaf: boolean;
   readonly label?: string | undefined;
   readonly model?: string | undefined;
   readonly canRewind: boolean;
+  /** DAG 节点深度（根节点为 0）。 */
+  readonly depth?: number | undefined;
+  /** 可见直接子节点数。 */
+  readonly childCount?: number | undefined;
+  /** 同父节点下的兄弟分支索引（0-based）。 */
+  readonly siblingIndex?: number | undefined;
+  /** 同父节点下的兄弟分支总数（> 1 表示分叉点）。 */
+  readonly siblingCount?: number | undefined;
 }
 
 export interface PiSessionTreeSnapshot {
@@ -96,6 +106,18 @@ export interface PiRewindSessionResult {
   readonly droppedLines: number;
   readonly leafId: string | null;
   readonly backupFile: string | null;
+}
+
+export interface PiSwitchBranchResult {
+  readonly sessionId: string;
+  readonly entryId: string;
+  readonly leafId: string;
+}
+
+export interface PiSetEntryLabelResult {
+  readonly sessionId: string;
+  readonly targetId: string;
+  readonly label: string | null;
 }
 
 export interface PiSmartRenameResult {
@@ -315,6 +337,19 @@ export type PiSessionEcosystemAction =
       readonly entryId: string;
     }
   | {
+      readonly op: "switchBranch";
+      readonly workspacePath: string;
+      readonly sessionId: string;
+      readonly entryId: string;
+    }
+  | {
+      readonly op: "setLabel";
+      readonly workspacePath: string;
+      readonly sessionId: string;
+      readonly targetId: string;
+      readonly label: string | null;
+    }
+  | {
       readonly op: "getExtensionUiState";
       readonly sessionId: string;
     }
@@ -347,6 +382,8 @@ export type PiSessionEcosystemResult =
   | { readonly op: "getTree"; readonly tree: PiSessionTreeSnapshot }
   | { readonly op: "fork"; readonly result: PiForkSessionResult }
   | { readonly op: "rewindTo"; readonly result: PiRewindSessionResult }
+  | { readonly op: "switchBranch"; readonly result: PiSwitchBranchResult }
+  | { readonly op: "setLabel"; readonly result: PiSetEntryLabelResult }
   | { readonly op: "getExtensionUiState"; readonly state: PiSessionExtensionUiSnapshot }
   | { readonly op: "smartRename"; readonly result: PiSmartRenameResult }
   | { readonly op: "persistTitle"; readonly persisted: boolean }

@@ -2,6 +2,7 @@
  * Pi v3 `.jsonl` 会话分支树构建、安全就地回退（rewindTo）、分叉（fork）与离线 HTML 导出（纯 domain 层，0 IO）。
  */
 import type { PiSessionTreeNode, PiSessionTreeSnapshot } from "@zcode/shared/pi-config";
+import { redactPiDiagnosticSecrets } from "#src/pi-runtime/index.js";
 import { isPlainRecord } from "./piConfigHelpers.js";
 
 interface RawJsonlLine {
@@ -83,7 +84,7 @@ function trimPreview(text: string, maxLen = 120): string {
   return `${single.slice(0, maxLen - 1)}…`;
 }
 
-/** 从 Pi v3 `.jsonl` 文本构建完整分支树快照（标出活动分支、叶子节点与可回退用户节点）。 */
+/** 从 Pi v3 `.jsonl` 文本构建完整 DAG 分支树快照（含深度、子节点数、兄弟索引、标签与活动分支标示）。 */
 export function buildPiSessionTreeSnapshot(input: {
   sessionId: string;
   sessionFile: string | null;
@@ -92,25 +93,27 @@ export function buildPiSessionTreeSnapshot(input: {
   const { lines } = parseRawJsonlLines(input.rawContent);
   const byId = new Map<string, RawJsonlLine>();
   const labelsByTarget = new Map<string, string>();
-  let leafId: string | null = null;
+  let rawLeafId: string | null = null;
 
   for (const line of lines) {
     if (line.id) {
       byId.set(line.id, line);
-      leafId = line.id;
+      rawLeafId = line.id;
     }
-    if (
-      line.type === "label" &&
-      line.parsed &&
-      typeof line.parsed["targetId"] === "string" &&
-      typeof line.parsed["label"] === "string"
-    ) {
-      labelsByTarget.set(line.parsed["targetId"], line.parsed["label"]);
+    if (line.type === "label" && line.parsed && typeof line.parsed["targetId"] === "string") {
+      const targetId = line.parsed["targetId"];
+      const rawLabel = line.parsed["label"];
+      const trimmed = typeof rawLabel === "string" ? rawLabel.trim() : "";
+      if (trimmed) {
+        labelsByTarget.set(targetId, trimmed);
+      } else {
+        labelsByTarget.delete(targetId);
+      }
     }
   }
 
   const activeIds = new Set<string>();
-  let cursor = leafId;
+  let cursor = rawLeafId;
   while (cursor && !activeIds.has(cursor)) {
     activeIds.add(cursor);
     const node = byId.get(cursor);
@@ -118,7 +121,21 @@ export function buildPiSessionTreeSnapshot(input: {
     cursor = node.parentId;
   }
 
-  const nodes: PiSessionTreeNode[] = [];
+  interface VisibleDraftNode {
+    readonly id: string;
+    readonly rawParentId: string | null;
+    readonly type: string;
+    readonly role?: string | undefined;
+    readonly preview: string;
+    readonly timestamp: number;
+    readonly model?: string | undefined;
+    readonly canRewind: boolean;
+    readonly order: number;
+  }
+
+  const visibleDrafts: VisibleDraftNode[] = [];
+  const visibleById = new Map<string, VisibleDraftNode>();
+
   for (const line of lines) {
     if (!line.id || !line.parsed) continue;
     if (line.type === "label" || line.type === "usage") continue;
@@ -160,19 +177,84 @@ export function buildPiSessionTreeSnapshot(input: {
       continue;
     }
 
-    nodes.push({
+    const draft: VisibleDraftNode = {
       id: line.id,
-      parentId: line.parentId,
+      rawParentId: line.parentId,
       type: line.type,
-      ...(role ? { role } : {}),
+      role,
       preview,
       timestamp: parseTs(line.parsed["timestamp"]),
-      isActiveBranch: activeIds.has(line.id),
-      isLeaf: line.id === leafId,
-      ...(labelsByTarget.has(line.id) ? { label: labelsByTarget.get(line.id) } : {}),
-      ...(model ? { model } : {}),
+      model,
       canRewind,
+      order: visibleDrafts.length,
+    };
+    visibleDrafts.push(draft);
+    visibleById.set(draft.id, draft);
+  }
+
+  // 将透明元节点（label / custom 分支切换指针 / toolResult / system）向上折叠到最近可见父节点，
+  // 保证 DAG 深度、兄弟分叉计数与 HEAD 叶节点标记严格反映真实对话树结构。
+  const resolveVisibleAncestor = (startId: string | null): string | null => {
+    const visited = new Set<string>();
+    let current = startId;
+    while (current && !visited.has(current)) {
+      visited.add(current);
+      if (visibleById.has(current)) return current;
+      current = byId.get(current)?.parentId ?? null;
+    }
+    return null;
+  };
+
+  const leafId = resolveVisibleAncestor(rawLeafId);
+  const visibleParentById = new Map<string, string | null>();
+  const childrenByParent = new Map<string | null, VisibleDraftNode[]>();
+  for (const draft of visibleDrafts) {
+    const parentId = resolveVisibleAncestor(draft.rawParentId);
+    visibleParentById.set(draft.id, parentId);
+    const list = childrenByParent.get(parentId) ?? [];
+    list.push(draft);
+    childrenByParent.set(parentId, list);
+  }
+
+  const nodes: PiSessionTreeNode[] = [];
+  const emitted = new Set<string>();
+  const visit = (
+    draft: VisibleDraftNode,
+    depth: number,
+    siblingIndex: number,
+    siblingCount: number,
+  ): void => {
+    if (emitted.has(draft.id)) return;
+    emitted.add(draft.id);
+    const children = childrenByParent.get(draft.id) ?? [];
+    const onActiveBranch = activeIds.has(draft.id);
+    const label = labelsByTarget.get(draft.id);
+    nodes.push({
+      id: draft.id,
+      parentId: visibleParentById.get(draft.id) ?? null,
+      type: draft.type,
+      ...(draft.role ? { role: draft.role } : {}),
+      preview: draft.preview,
+      timestamp: draft.timestamp,
+      isActiveBranch: onActiveBranch,
+      isOnActiveBranch: onActiveBranch,
+      isLeaf: draft.id === leafId,
+      ...(label ? { label } : {}),
+      ...(draft.model ? { model: draft.model } : {}),
+      canRewind: draft.canRewind,
+      depth,
+      childCount: children.length,
+      siblingIndex,
+      siblingCount,
     });
+    children.forEach((child, idx) => visit(child, depth + 1, idx, children.length));
+  };
+
+  const roots = childrenByParent.get(null) ?? [];
+  roots.forEach((root, idx) => visit(root, 0, idx, roots.length));
+  // 兜底：若存在环或孤儿节点未能从根访问，按原始顺序补齐。
+  for (const draft of visibleDrafts) {
+    if (!emitted.has(draft.id)) visit(draft, 0, 0, 1);
   }
 
   return {
@@ -234,7 +316,10 @@ export function computePiRewindJsonl(
       throw new Error(`Parent entry "${leafId}" missing from session file`);
     }
   }
-  const ordered = cutLine === null ? [] : [...kept.filter((line) => line !== cutLine), cutLine];
+  // 修复根因：目标为首条用户消息（parentId === null）时 cutLine 为 null，旧实现错误置空 ordered，
+  // 导致所有未被回退的元数据行（model_change / session_info / label）与无关兄弟分支被整体抹除。
+  // 当 cutLine === null 时保留全部 kept 行，同时仍保留 headerLine。
+  const ordered = cutLine === null ? kept : [...kept.filter((line) => line !== cutLine), cutLine];
   const bodyLines = ordered.map((line) => line.text);
   const nextText = `${(headerLine ? [headerLine, ...bodyLines] : bodyLines).join("\n")}\n`;
   const backupText = removed.length > 0 ? `${removed.map((line) => line.text).join("\n")}\n` : "";
@@ -244,6 +329,69 @@ export function computePiRewindJsonl(
     backupText,
     droppedLines: removed.length,
     leafId,
+  };
+}
+
+/** 非破坏性追加 Pi v3 `label` 标签条目（空字符串/null 表示清除标签），不改变当前活动分支。 */
+export function computePiSetEntryLabelJsonl(input: {
+  readonly rawContent: string;
+  readonly targetId: string;
+  readonly label: string | null;
+  readonly id: string;
+  readonly timestampIso: string;
+}): { readonly nextText: string; readonly label: string | null } {
+  const { lines } = parseRawJsonlLines(input.rawContent);
+  let targetFound = false;
+  let currentLeafId: string | null = null;
+  for (const line of lines) {
+    if (line.id) {
+      currentLeafId = line.id;
+      if (line.id === input.targetId) targetFound = true;
+    }
+  }
+  if (!targetFound) {
+    throw new Error(`Target entry "${input.targetId}" not found in session file`);
+  }
+  const normalized = input.label?.trim() ? input.label.trim().slice(0, 80) : null;
+  const entryLine = JSON.stringify({
+    type: "label",
+    id: input.id,
+    parentId: currentLeafId,
+    timestamp: input.timestampIso,
+    targetId: input.targetId,
+    label: normalized ?? "",
+  });
+  const suffix = input.rawContent.length === 0 || input.rawContent.endsWith("\n") ? "" : "\n";
+  return {
+    nextText: `${input.rawContent}${suffix}${entryLine}\n`,
+    label: normalized,
+  };
+}
+
+/** 非破坏性切换活动分支：在文件末尾追加 Pi v3 `custom` 指针条目指向 `entryId`，保留全部兄弟历史。 */
+export function computePiSwitchBranchJsonl(input: {
+  readonly rawContent: string;
+  readonly entryId: string;
+  readonly id: string;
+  readonly timestampIso: string;
+}): { readonly nextText: string; readonly leafId: string } {
+  const { lines } = parseRawJsonlLines(input.rawContent);
+  const target = lines.find((line) => line.id === input.entryId);
+  if (!target) {
+    throw new Error(`Branch target entry "${input.entryId}" not found in session file`);
+  }
+  const pointerLine = JSON.stringify({
+    type: "custom",
+    customType: "pi-zero:branch-switch",
+    id: input.id,
+    parentId: input.entryId,
+    timestamp: input.timestampIso,
+    data: { targetId: input.entryId },
+  });
+  const suffix = input.rawContent.length === 0 || input.rawContent.endsWith("\n") ? "" : "\n";
+  return {
+    nextText: `${input.rawContent}${suffix}${pointerLine}\n`,
+    leafId: input.entryId,
   };
 }
 
@@ -323,7 +471,12 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/** 将 Pi `.jsonl` 活动分支离线渲染为独立、XSS 安全、零外链的 HTML 归档页。 */
+function escapeSafeHtml(text: string): string {
+  // 先做凭据脱敏再做 HTML 转义，防止导出的离线归档泄露 API Key / Bearer Token 且保持 XSS 安全。
+  return escapeHtml(redactPiDiagnosticSecrets(text));
+}
+
+/** 将 Pi `.jsonl` 活动分支离线渲染为独立、XSS 安全、脱敏且零外链的 HTML 归档页。 */
 export function renderPiSessionToHtml(input: {
   rawContent: string;
   sessionId: string;
@@ -365,7 +518,7 @@ export function renderPiSessionToHtml(input: {
       typeof line.parsed["name"] === "string" &&
       line.parsed["name"].trim()
     ) {
-      title = line.parsed["name"].trim();
+      title = redactPiDiagnosticSecrets(line.parsed["name"].trim());
       continue;
     }
     if (line.type === "compaction") {
@@ -380,7 +533,7 @@ export function renderPiSessionToHtml(input: {
       messageCount += 1;
       const body = extractTextFromContent(msg["content"]);
       blocks.push(
-        `<article class="msg user"><div class="role">User</div><pre class="body">${escapeHtml(body)}</pre></article>`,
+        `<article class="msg user"><div class="role">User</div><pre class="body">${escapeSafeHtml(body)}</pre></article>`,
       );
     } else if (role === "assistant") {
       messageCount += 1;
@@ -390,21 +543,28 @@ export function renderPiSessionToHtml(input: {
         if (!isPlainRecord(item)) continue;
         if (item["type"] === "thinking" && typeof item["thinking"] === "string") {
           parts.push(
-            `<details class="thinking"><summary>Thinking</summary><pre>${escapeHtml(item["thinking"])}</pre></details>`,
+            `<details class="thinking"><summary>Thinking</summary><pre>${escapeSafeHtml(item["thinking"])}</pre></details>`,
           );
         } else if (item["type"] === "toolCall" && typeof item["name"] === "string") {
-          parts.push(`<div class="tool">Tool: <code>${escapeHtml(item["name"])}</code></div>`);
+          parts.push(`<div class="tool">Tool: <code>${escapeSafeHtml(item["name"])}</code></div>`);
         } else if (item["type"] === "text" && typeof item["text"] === "string") {
-          parts.push(`<pre class="body">${escapeHtml(item["text"])}</pre>`);
+          parts.push(`<pre class="body">${escapeSafeHtml(item["text"])}</pre>`);
         }
       }
       blocks.push(
         `<article class="msg assistant"><div class="role">Assistant</div>${parts.join("")}</article>`,
       );
+    } else if (role === "bashExecution") {
+      messageCount += 1;
+      const cmd = typeof msg["command"] === "string" ? msg["command"] : "";
+      const out = typeof msg["output"] === "string" ? msg["output"] : "";
+      blocks.push(
+        `<article class="msg user"><div class="role">Shell</div><pre class="body">$ ${escapeSafeHtml(cmd)}${out ? `\n${escapeSafeHtml(out)}` : ""}</pre></article>`,
+      );
     }
   }
 
-  const safeTitle = escapeHtml(title);
+  const safeTitle = escapeSafeHtml(title);
   const html = `<!doctype html>
 <html lang="en">
 <head>

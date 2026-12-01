@@ -10,5 +10,7 @@ export {
   buildPiSessionTreeSnapshot,
   computePiForkJsonl,
   computePiRewindJsonl,
+  computePiSetEntryLabelJsonl,
+  computePiSwitchBranchJsonl,
   renderPiSessionToHtml,
 } from "./domain/piSessionTreeAndExport.js";

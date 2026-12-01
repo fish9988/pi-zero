@@ -102,6 +102,20 @@ export {
   setTestPiOverride,
 } from "#src/pi-runtime/adapters/piDiscover.js";
 
+export { redactAgentDiagnosticSecrets as redactPiDiagnosticSecrets } from "@zcode/shared/agent-crash-diagnostic";
+
+export {
+  PiAttachmentStore,
+  formatConversationQuotesPrefix,
+} from "#src/pi-runtime/adapters/piAttachmentStore.js";
+
+export { PiTurnCheckpointManager } from "#src/pi-runtime/adapters/piTurnCheckpointManager.js";
+
+export {
+  buildPiOneShotPrompt,
+  runPiWorkspaceGenerateText,
+} from "#src/pi-runtime/adapters/piOneShotTextRunner.js";
+
 export { PiRpcClient, PiRpcError } from "#src/pi-runtime/adapters/piRpcClient.js";
 
 export {

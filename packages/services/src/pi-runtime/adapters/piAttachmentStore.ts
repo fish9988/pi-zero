@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
+import type { ConversationSelectionText } from "@zcode/shared";
 import {
   PROTOCOL_V4_LIMITS,
   type AttachmentRef,
@@ -70,6 +71,35 @@ export interface PiAttachmentReadContext {
 export interface ResolvedPiPromptPayload {
   readonly message: string;
   readonly images: readonly PiImageContent[];
+}
+
+/** 将行内代码审阅批注（conversationQuotes）序列化为 `<code_review_comments>` 提示词前缀（剥离内部身份字段）。 */
+export function formatConversationQuotesPrefix(
+  conversationQuotes?: readonly ConversationSelectionText[] | undefined,
+): string {
+  if (!conversationQuotes || conversationQuotes.length === 0) return "";
+  const blocks: string[] = [];
+  for (const quote of conversationQuotes) {
+    const path = quote.path?.trim();
+    const comment = quote.comment?.trim();
+    const agent = quote.agent?.trim();
+    const snippet = quote.text.trim();
+    if (!path && !comment && !snippet) continue;
+    const attrs: string[] = [];
+    if (path) attrs.push(`path="${path.replace(/"/g, "&quot;")}"`);
+    if (agent) attrs.push(`agent="${agent.replace(/"/g, "&quot;")}"`);
+    const openTag = attrs.length > 0 ? `<comment ${attrs.join(" ")}>` : "<comment>";
+    const body: string[] = [];
+    if (snippet) {
+      body.push("```", snippet, "```");
+    }
+    if (comment) {
+      body.push(`Review comment: ${comment}`);
+    }
+    blocks.push(`${openTag}\n${body.join("\n")}\n</comment>`);
+  }
+  if (blocks.length === 0) return "";
+  return `<code_review_comments>\n${blocks.join("\n")}\n</code_review_comments>`;
 }
 
 export function collectAuthorizedAttachmentLocalRefs(
@@ -561,13 +591,21 @@ export class PiAttachmentStore {
     throw new Error("fault.attachment.notFound");
   }
 
-  /** 将 V4 AttachmentRef 列表解析为 Pi RPC `prompt/steer/follow_up` 可直接消费的正文与图片块。 */
+  /** 将 V4 AttachmentRef 列表与行内批注（conversationQuotes）解析为 Pi RPC `prompt/steer/follow_up` 正文与图片块。 */
   async resolvePromptPayload(
     text: string,
     attachments?: readonly AttachmentRef[] | undefined,
+    conversationQuotes?: readonly ConversationSelectionText[] | undefined,
   ): Promise<ResolvedPiPromptPayload> {
+    const quotesPrefix = formatConversationQuotesPrefix(conversationQuotes);
+    const baseText = quotesPrefix
+      ? text.trim().length > 0
+        ? `${quotesPrefix}\n\n${text}`
+        : quotesPrefix
+      : text;
+
     if (!attachments || attachments.length === 0) {
-      return { message: text, images: [] };
+      return { message: baseText, images: [] };
     }
 
     const images: PiImageContent[] = [];
@@ -598,10 +636,10 @@ export class PiAttachmentStore {
 
     const message =
       fileNotes.length > 0
-        ? text.trim().length > 0
-          ? `${text}\n\n${fileNotes.join("\n")}`
+        ? baseText.trim().length > 0
+          ? `${baseText}\n\n${fileNotes.join("\n")}`
           : fileNotes.join("\n")
-        : text;
+        : baseText;
 
     return { message, images };
   }

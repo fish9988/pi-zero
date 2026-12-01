@@ -18,6 +18,8 @@ import type {
   PiSessionEcosystemAction,
   PiSessionEcosystemResult,
   PiSessionTreeSnapshot,
+  PiSetEntryLabelResult,
+  PiSwitchBranchResult,
 } from "@zcode/shared/pi-config";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
 import { terminateProcessTreeAndWait } from "#src/process/processTreeTerminator.js";
@@ -28,6 +30,7 @@ import {
   encodePiSessionBucketDir,
   formatRedactedPiError,
   getPiSessionExtensionUiSnapshot,
+  redactPiDiagnosticSecrets,
   registerActivePiProcess,
   unregisterActivePiProcess,
   type DisposablePiProcess,
@@ -37,6 +40,8 @@ import {
   buildPiSessionTreeSnapshot,
   computePiForkJsonl,
   computePiRewindJsonl,
+  computePiSetEntryLabelJsonl,
+  computePiSwitchBranchJsonl,
   renderPiSessionToHtml,
 } from "../domain/piSessionTreeAndExport.js";
 import { atomicWritePiFile, enqueuePiFileWrite } from "./piAtomicFile.js";
@@ -179,7 +184,7 @@ export async function runPiBtwQuestion(
       done({
         id,
         question,
-        answer: stdout.trim(),
+        answer: redactPiDiagnosticSecrets(stdout.trim()),
         status: "aborted",
         error: "Side question timed out",
         durationMs: Date.now() - createdAt,
@@ -211,7 +216,8 @@ export async function runPiBtwQuestion(
       done({
         id,
         question,
-        answer: stdout.trim(),
+        // 对 `/btw` stdout 执行统一凭据脱敏，避免意外回显 API Key / Bearer Token。
+        answer: redactPiDiagnosticSecrets(stdout.trim()),
         status: ok ? "completed" : "error",
         ...(ok
           ? {}
@@ -376,7 +382,54 @@ export async function executePiSessionEcosystemAction(
     return { op: "fork", result };
   }
 
-  // 安全就地回退（rewindTo）：严格先停活跃 pi 子进程，再串行化备份 + 原子截断，最后重载水合。
+  if (op.op === "setLabel") {
+    const updated = await enqueuePiFileWrite(sessionFile, async () => {
+      const raw = await readFile(sessionFile, "utf8");
+      const computed = computePiSetEntryLabelJsonl({
+        rawContent: raw,
+        targetId: op.targetId,
+        label: op.label,
+        id: `lbl_${randomUUID().slice(0, 8)}`,
+        timestampIso: new Date().toISOString(),
+      });
+      await atomicWritePiFile(sessionFile, computed.nextText, { tag: "pi-label" });
+      return computed.label;
+    });
+    const result: PiSetEntryLabelResult = {
+      sessionId: op.sessionId,
+      targetId: op.targetId,
+      label: updated,
+    };
+    return { op: "setLabel", result };
+  }
+
+  if (op.op === "switchBranch") {
+    // 非破坏性分支切换：停掉活跃子进程 -> 追加分支指针（保留全部兄弟历史） -> 重新水合会话。
+    await deps.agentService?.stopSessionRuntime({
+      workspacePath: op.workspacePath,
+      sessionId: op.sessionId,
+    });
+    const switched = await enqueuePiFileWrite(sessionFile, async () => {
+      const raw = await readFile(sessionFile, "utf8");
+      const computed = computePiSwitchBranchJsonl({
+        rawContent: raw,
+        entryId: op.entryId,
+        id: `sw_${randomUUID().slice(0, 8)}`,
+        timestampIso: new Date().toISOString(),
+      });
+      await atomicWritePiFile(sessionFile, computed.nextText, { tag: "pi-branch-switch" });
+      return computed.leafId;
+    });
+    await deps.agentService?.reloadSessionAfterRewind?.(op.workspacePath, op.sessionId);
+    const result: PiSwitchBranchResult = {
+      sessionId: op.sessionId,
+      entryId: op.entryId,
+      leafId: switched,
+    };
+    return { op: "switchBranch", result };
+  }
+
+  // 安全就地回退（rewindTo，显式永久修剪）：严格先停活跃 pi 子进程，再串行化备份 + 原子截断，最后重载水合。
   await deps.agentService?.stopSessionRuntime({
     workspacePath: op.workspacePath,
     sessionId: op.sessionId,

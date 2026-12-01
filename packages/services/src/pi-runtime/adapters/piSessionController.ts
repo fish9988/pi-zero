@@ -14,8 +14,10 @@ import {
   type SessionSummary,
   type SubscribeAck,
   type UserInputRow,
+  type V4ConversationFileRewindPreviewResult,
   type V4ConversationRowsRangeResult,
 } from "@zcode/shared/zcode-protocol-v4";
+import type { IGitCheckpointService } from "#src/git/gitCheckpoint.js";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
 import type {
   PiIdleEvictionReason,
@@ -25,7 +27,15 @@ import type {
   PiRpcExitInfo,
 } from "#src/pi-runtime/contract.js";
 import type { HydratedPiSessionResult } from "#src/pi-runtime/domain/piJsonlHydrator.js";
-import { executePiEditUserQuery } from "#src/pi-runtime/adapters/piSessionRewind.js";
+import {
+  executePiApplyFileRewind,
+  executePiEditUserQuery,
+} from "#src/pi-runtime/adapters/piSessionRewind.js";
+import { PiTurnCheckpointManager } from "#src/pi-runtime/adapters/piTurnCheckpointManager.js";
+import {
+  createPiFreshTurnDispatcher,
+  type PiFreshTurnInput,
+} from "#src/pi-runtime/adapters/piTurnDispatch.js";
 import {
   PiEventProjector,
   type ProjectionCommit,
@@ -76,6 +86,9 @@ import {
 const logger = createServiceLogger("pi-session-controller");
 
 export type { PiSessionControllerCallbacks, PiSessionControllerOptions };
+export type PiSessionControllerInitOptions = PiSessionControllerOptions & {
+  readonly gitCheckpointService?: IGitCheckpointService | undefined;
+};
 
 export class PiSessionController {
   readonly sessionId: string;
@@ -99,6 +112,7 @@ export class PiSessionController {
   private readonly callbacks: PiSessionControllerCallbacks;
   private readonly subscriptions = new Map<string, TopicSubscriptionState>();
   private readonly deltaCoalescer: PiDeltaCoalescer;
+  private readonly checkpoints: PiTurnCheckpointManager;
   private client: PiRpcClient | null = null;
   private clientEventUnsub: (() => void) | null = null;
   private clientExitUnsub: (() => void) | null = null;
@@ -111,7 +125,7 @@ export class PiSessionController {
   private inFlightPromptDispatch: Promise<void> | null = null;
   private disposed = false;
 
-  constructor(options: PiSessionControllerOptions) {
+  constructor(options: PiSessionControllerInitOptions) {
     this.sessionId = options.sessionId;
     this.workspaceId = options.workspaceId;
     this.workspacePath = options.workspacePath;
@@ -151,6 +165,11 @@ export class PiSessionController {
     });
     this.projector.setModelCost(modelCost);
     this.deltaCoalescer = new PiDeltaCoalescer((batch) => this.emitCommittedBatch(batch));
+    this.checkpoints = new PiTurnCheckpointManager({
+      sessionId: this.sessionId,
+      cwd: this.cwd,
+      gitCheckpointService: options.gitCheckpointService,
+    });
   }
 
   isPublishedToIndex = () => this.publishedToIndex;
@@ -167,7 +186,13 @@ export class PiSessionController {
       snap.pendingInteractions.length > 0 ||
       (snap.queue.items.length > 0 && snap.queue.autoDrain);
     const canEvict = Boolean(this.piSessionFile) || this.projector.getAllRows().length === 0;
-    return { workspaceKey, sessionId: this.sessionId, lastActivityAt: this.lastActivityAt, busy, canEvict };
+    return {
+      workspaceKey,
+      sessionId: this.sessionId,
+      lastActivityAt: this.lastActivityAt,
+      busy,
+      canEvict,
+    };
   }
   async hibernateIfIdle(reason: PiIdleEvictionReason): Promise<boolean> {
     const candidate = this.getLiveProcessCandidate(this.workspaceId);
@@ -179,6 +204,14 @@ export class PiSessionController {
   findTurnForCommand = (commandId: string) => this.projector.findTurnForCommand(commandId);
   getTurnFileChanges = (target: { rowId: number; entityId: string }) =>
     this.projector.getTurnFileChanges(target);
+  previewFileRewind = (target: {
+    rowId: number;
+    entityId: string;
+  }): Promise<V4ConversationFileRewindPreviewResult> =>
+    this.checkpoints.previewRewind(
+      { ...target, turnId: this.projector.resolveTurnIdForRow(target) },
+      this.projector.getTurnFileChanges(target),
+    );
   getSubagentDirectorySnapshot = () => this.projector.getSubagentDirectorySnapshot();
   getAttachmentAuthSource = () => ({
     rows: this.projector.getAllRows(),
@@ -340,6 +373,18 @@ export class PiSessionController {
       });
     }
 
+    if (envelope.type === "applyFileRewind") {
+      return executePiApplyFileRewind(
+        {
+          sessionId: this.sessionId,
+          projector: this.projector,
+          checkpoints: this.checkpoints,
+          broadcastCommit: (commit) => this.broadcastCommit(commit),
+        },
+        envelope.commandId,
+        envelope.payload as CommandPayloadMap["applyFileRewind"],
+      );
+    }
     const host = this.createCommandHost();
     if (envelope.type === "sendText") {
       return dispatchPiSendText(host, envelope, envelope.payload as CommandPayloadMap["sendText"]);
@@ -358,6 +403,7 @@ export class PiSessionController {
       }
     }
     this.subscriptions.clear();
+    this.checkpoints.dispose();
     await this.closeClientAndWait();
     this.callbacks.onSessionLifecycleChanged(this.getLifecycleSnapshot());
   }
@@ -414,6 +460,8 @@ export class PiSessionController {
         cwd: this.cwd,
         catalog: this.catalog,
         projector: this.projector,
+        checkpoints: this.checkpoints,
+        broadcastCommit: (commit) => this.broadcastCommit(commit),
         getLiveClient: () => this.getLiveClient(),
         getSessionFilePath: () => this.piSessionFile,
         closeClientAndWait: () => this.closeClientAndWait(),
@@ -437,20 +485,11 @@ export class PiSessionController {
   }
 
   private async startFreshTurn(
-    input: {
-      commandId: string;
-      clientId: string;
-      text: string;
-      attachments?: UserInputRow["attachments"] | undefined;
-      conversationQuotes?: UserInputRow["conversationQuotes"] | undefined;
-      modelSelection?: ModelSelection | undefined;
-      inputOrigin?: "desktop" | "mobile" | undefined;
-    },
+    input: PiFreshTurnInput,
     options?: { readonly nonBlocking?: boolean | undefined },
   ): Promise<CommandAck> {
     this.publishedToIndex = true;
     this.applyRequestedModelSelection(input.modelSelection);
-
     this.broadcastCommit(
       this.projector.beginUserTurn({
         commandId: input.commandId,
@@ -464,54 +503,19 @@ export class PiSessionController {
       }),
     );
 
-    const makeStartAck = () =>
-      createCommandAck({
-        commandId: input.commandId,
-        status: "accepted",
-        revisionAtDecision: this.projector.getRevision(),
-        result: { type: "inputAccepted", delivery: "startNow", inputId: input.commandId },
-      });
-    const isTurnInterrupted = () => {
-      const snap = this.projector.getSnapshot();
-      return (
-        this.disposed ||
-        snap.control.stopState === "stopping" ||
-        !isSessionRunningPhase(snap.control.phase)
-      );
-    };
-
-    const dispatchToPi = async (): Promise<CommandAck> => {
-      try {
-        const initialClient = await this.ensureClient();
-        if (isTurnInterrupted()) return makeStartAck();
-        const activeClient = await this.syncModelConfigToClient(initialClient);
-        if (isTurnInterrupted()) return makeStartAck();
-        const resolved = await this.attachments.resolvePromptPayload(input.text, input.attachments);
-        if (isTurnInterrupted()) return makeStartAck();
-        this.projector.replacePendingUserEcho(input.text, resolved.message);
-        const seqBefore = this.projector.getAgentLifecycleSeq();
-        const ack = await activeClient.prompt(resolved.message, { images: resolved.images });
-        this.broadcastCommit(
-          ack?.disposition === "handled"
-            ? this.projector.completeHandledPrompt(Date.now())
-            : this.projector.applyOptimisticRunningIfUnchanged(seqBefore, Date.now()),
-        );
-        return makeStartAck();
-      } catch (error) {
-        const redacted = formatRedactedPiError(error);
-        logger.warn(undefined, `Pi prompt 执行失败 session=${this.sessionId}: ${redacted}`);
-        if (!this.disposed) {
-          this.broadcastCommit(this.projector.failActiveTurn(redacted, Date.now(), "runtime"));
-        }
-        return createCommandAck({
-          commandId: input.commandId,
-          status: "failed",
-          revisionAtDecision: this.projector.getRevision(),
-          reasonCode: "fault.pi.promptFailed",
-          message: redacted,
-        });
-      }
-    };
+    const { makeStartAck, dispatchToPi } = createPiFreshTurnDispatcher(
+      {
+        sessionId: this.sessionId,
+        projector: this.projector,
+        attachments: this.attachments,
+        checkpoints: this.checkpoints,
+        isDisposed: () => this.disposed,
+        ensureClient: () => this.ensureClient(),
+        syncModelConfigToClient: (client) => this.syncModelConfigToClient(client),
+        broadcastCommit: (commit) => this.broadcastCommit(commit),
+      },
+      input,
+    );
 
     if (options?.nonBlocking) {
       const pending = dispatchToPi()
@@ -522,7 +526,6 @@ export class PiSessionController {
       this.inFlightPromptDispatch = pending;
       return makeStartAck();
     }
-
     return dispatchToPi();
   }
 
@@ -708,7 +711,11 @@ export class PiSessionController {
     }
     if (event.type === "extension_ui_request")
       applyPiExtensionUiEvent(this.sessionId, event, Date.now());
+    const turnBefore = this.projector.getActiveTurnMeta();
     this.broadcastCommit(this.projector.applyPiEvent(event, Date.now()));
+    if (event.type === "agent_end" && turnBefore) {
+      void this.checkpoints.captureAfterTurn(turnBefore.turnId);
+    }
     const dirtySubagents = this.projector.drainDirtyVirtualSubagentSessions();
     if (dirtySubagents.length > 0)
       this.callbacks.onVirtualSubagentSessionsUpdated?.(dirtySubagents);

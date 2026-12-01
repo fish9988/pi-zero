@@ -54,6 +54,8 @@ import {
 import { reducePiStreamEvent } from "#src/pi-runtime/domain/piStreamEventReducer.js";
 import {
   applyHydratedReplacementToState,
+  buildMarkTurnFilesRevertedDeltas,
+  buildMarkTurnHasCheckpointDeltas,
   buildModelSwitchDeltas,
   buildTurnSettlementDeltas,
   resetTurnTransientTracking,
@@ -175,6 +177,7 @@ export class PiEventProjector {
       toolCallIdByContentIndex: new Map(),
       turnFileChanges: new Map(),
       fileChangesByTurnId: new Map(input.hydrated?.fileChangesByTurnId ?? []),
+      checkpointedTurnIds: new Set(),
       pendingExtensionUiById: new Map(),
       subagentRevision: 0,
       subagentRowIdByChildId: new Map(),
@@ -520,6 +523,38 @@ export class PiEventProjector {
 
   getTurnFileChanges(target: { rowId: number; entityId: string }): V4ConversationFileChangesResult {
     return resolveTurnFileChangesResult(this.state, target);
+  }
+
+  getActiveTurnMeta(): {
+    readonly turnId: string;
+    readonly headerRowId: number;
+    readonly userRowId: number;
+  } | null {
+    if (!this.state.activeTurnId || this.state.activeTurnHeaderRowId === null) return null;
+    const headerRowId = this.state.activeTurnHeaderRowId;
+    const userRow = this.allRows.find(
+      (row) => row.kind === "userInput" && row.turnId === this.state.activeTurnId && !row.guided,
+    );
+    return {
+      turnId: this.state.activeTurnId,
+      headerRowId,
+      userRowId: userRow?.rowId ?? headerRowId,
+    };
+  }
+
+  resolveTurnIdForRow(target: {
+    rowId: number;
+    entityId?: string | undefined;
+  }): string | undefined {
+    return this.getRowById(target.rowId)?.turnId ?? target.entityId;
+  }
+
+  markTurnHasCheckpoint(turnId: string): ProjectionCommit | null {
+    return this.commitDeltas(buildMarkTurnHasCheckpointDeltas(this.state, turnId), false);
+  }
+
+  markTurnFilesReverted(turnIds: readonly string[]): ProjectionCommit | null {
+    return this.commitDeltas(buildMarkTurnFilesRevertedDeltas(this.state, turnIds), true);
   }
 
   resolveExtensionUiInteraction(

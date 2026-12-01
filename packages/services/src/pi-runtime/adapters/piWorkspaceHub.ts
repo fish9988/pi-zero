@@ -12,6 +12,7 @@ import {
   type SubscribeAck,
   type WireConversationRow,
 } from "@zcode/shared/zcode-protocol-v4";
+import type { IGitCheckpointService } from "#src/git/gitCheckpoint.js";
 import type {
   ZCodeAgentRuntimeLifecycleEvent,
   ZCodeAgentWorkspaceTarget,
@@ -81,6 +82,7 @@ export class PiWorkspaceHub {
   private readonly platform: NodeJS.Platform | undefined;
   private readonly managedRuntimeDir: string | undefined;
   private readonly isBuiltinAskQuestionEnabled: (() => Promise<boolean> | boolean) | undefined;
+  private readonly gitCheckpointService: IGitCheckpointService | undefined;
   private readonly onRuntimeLifecycle:
     | ((event: ZCodeAgentRuntimeLifecycleEvent) => void)
     | undefined;
@@ -93,6 +95,7 @@ export class PiWorkspaceHub {
     platform?: NodeJS.Platform | undefined;
     managedRuntimeDir?: string | undefined;
     isBuiltinAskQuestionEnabled?: (() => Promise<boolean> | boolean) | undefined;
+    gitCheckpointService?: IGitCheckpointService | undefined;
     idleProcessPolicy?: PiIdleProcessPolicyOptions | undefined;
     onRuntimeLifecycle?: ((event: ZCodeAgentRuntimeLifecycleEvent) => void) | undefined;
   }) {
@@ -101,6 +104,7 @@ export class PiWorkspaceHub {
     this.platform = options.platform;
     this.managedRuntimeDir = options.managedRuntimeDir;
     this.isBuiltinAskQuestionEnabled = options.isBuiltinAskQuestionEnabled;
+    this.gitCheckpointService = options.gitCheckpointService;
     this.onRuntimeLifecycle = options.onRuntimeLifecycle;
     this.scanner = new PiSessionIndexScanner({
       env: options.env,
@@ -168,6 +172,7 @@ export class PiWorkspaceHub {
       platform: this.platform,
       managedRuntimeDir: this.managedRuntimeDir,
       isBuiltinAskQuestionEnabled: this.isBuiltinAskQuestionEnabled,
+      gitCheckpointService: this.gitCheckpointService,
       hydratedFromDisk: input.hydratedFromDisk,
       readOnlyArchive: input.readOnlyArchive,
       callbacks: {

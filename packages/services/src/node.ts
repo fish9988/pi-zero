@@ -2415,6 +2415,7 @@ export function createLocalServices(options: {
   const piAgentService = createPiAgentService({
     catalog: piModelCatalog,
     prepareSessionCreation,
+    gitCheckpointService,
     isBuiltinAskQuestionEnabled: async () =>
       (await settingService.get()).piBuiltinAskQuestionEnabled !== false,
   });
