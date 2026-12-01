@@ -103,6 +103,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
   const scrollRef = useRef<HTMLDivElement>(null);
   const [groupedToolbar, setGroupedToolbar] = useState<HTMLDivElement | null>(null);
   const [groupedSticky, setGroupedSticky] = useState<HTMLDivElement | null>(null);
+  const [filterQuery, setFilterQuery] = useState("");
   const [editor, setEditor] = useState<{ project: VirtualProject | null } | null>(null);
   const [creating, setCreating] = useState(false);
   const [worktreeProject, setWorktreeProject] = useState<VirtualProject | null>(null);
@@ -165,7 +166,44 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
       ...(hostId ? { hostId } : {}),
     });
   };
+  const normalizedFilter = filterQuery.trim().toLocaleLowerCase();
+  const isFiltering = normalizedFilter.length > 0;
+  const filteredTree = useMemo(
+    () =>
+      isFiltering
+        ? {
+            ...tree,
+            tasks: tree.tasks.filter((task) =>
+              task.title.toLocaleLowerCase().includes(normalizedFilter),
+            ),
+          }
+        : tree,
+    [isFiltering, normalizedFilter, tree],
+  );
+  const filteredAuthoritativeTree = useMemo(
+    () =>
+      isFiltering
+        ? {
+            ...authoritativeTree,
+            tasks: authoritativeTree.tasks.filter((task) =>
+              task.title.toLocaleLowerCase().includes(normalizedFilter),
+            ),
+          }
+        : authoritativeTree,
+    [authoritativeTree, isFiltering, normalizedFilter],
+  );
   const projects = preferences.sort(selectSortedProjects(tree));
+  const displayProjects = isFiltering
+    ? (() => {
+        const matchingProjectKeys = new Set<string>();
+        for (const task of filteredTree.tasks) {
+          if (!task.archived && !task.pinned && task.projectId !== null) {
+            matchingProjectKeys.add(projectKey({ hostId: task.hostId, id: task.projectId }));
+          }
+        }
+        return projects.filter((project) => matchingProjectKeys.has(projectKey(project)));
+      })()
+    : projects;
   const expandableProjects = projects.filter(
     (project) => availability.get(projectKey(project))?.online !== false,
   );
@@ -187,11 +225,11 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
       deviceLabel={deviceNames.get(projectSourceServerId(project) ?? "")}
       remoteHost={directory.hosts.find((host) => host.id === project.hostId)}
       diagnostics={diagnostics.get(project.hostId)}
-      expanded={preferences.isExpanded(project)}
+      expanded={isFiltering ? true : preferences.isExpanded(project)}
       onExpandedChange={preferences.setExpanded}
       hasUnread={projectHasUnread(authoritativeTree, project)}
       availability={availability.get(projectKey(project))}
-      tasks={selectProjectRows(tree, {
+      tasks={selectProjectRows(filteredTree, {
         kind: "project",
         projectId: project.id,
         hostId: project.hostId,
@@ -227,6 +265,26 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
   const banner = null;
   // 手机远控 home-only 没有 base attachment，也就没有项目契约；改用 relay 层工作区列表与重连入口。
   const homeOnlySwitcher = service ? undefined : props.webRemoteControlWorkspaceSwitcher;
+  const pinnedTasks = selectProjectRows(filteredTree, { kind: "pinned" });
+  const hasMatchingLocalTasks =
+    isFiltering &&
+    selectProjectRows(filteredTree, { kind: "project", projectId: null }).some(
+      (task) => task.hostId === "local" && !directory.hosts.some((host) => host.id === task.hostId),
+    );
+  const hasAnyProjectsViewMatch =
+    !isFiltering || pinnedTasks.length > 0 || displayProjects.length > 0 || hasMatchingLocalTasks;
+  const hasAnyGroupedViewMatch = !isFiltering || filteredTree.tasks.some((task) => !task.archived);
+  const chronologicalTasks =
+    view === "timeline" || view === "unread"
+      ? selectProjectRows(view === "unread" ? filteredAuthoritativeTree : filteredTree, {
+          kind: view,
+        })
+      : [];
+  const filterEmptyNotice = (
+    <p data-testid="sidebar-filter-empty" className="px-4 py-3 text-ui-sm text-foreground-subtlest">
+      {intl.formatMessage({ id: "taskSearch.noResults" })}
+    </p>
+  );
   return (
     <ProjectTaskListContext.Provider value={taskPresentation}>
       <SidebarTooltipProvider>
@@ -251,6 +309,8 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
                   view={view}
                   onViewChange={setView}
                   groupedActionsRef={setGroupedToolbar}
+                  filterQuery={filterQuery}
+                  onFilterQueryChange={homeOnlySwitcher ? undefined : setFilterQuery}
                 />
                 {/* 原因：仅设 overflow-y:auto 会让拖拽位移打开水平滚动；列表始终只允许纵向滚动。 */}
                 {/* 原因：项目侧栏迁移后普通滚动容器遗漏边缘渐隐；复用统一 mask，随实际滚动边界更新。 */}
@@ -261,65 +321,73 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
                       {homeOnlySwitcher ? (
                         <HomeOnlyWorkspaceRows switcher={homeOnlySwitcher} />
                       ) : view === "projects" ? (
-                        <>
-                          <ProjectTaskRows
-                            kind="pinned"
-                            tasks={selectProjectRows(tree, { kind: "pinned" })}
-                            onSelect={onSelectTask}
-                            refresh={refresh}
-                          />
-                          <SortableProjects
-                            projects={projects.filter((project) => project.pinned)}
-                            renderProject={renderProject}
-                            onReorder={reorder}
-                          />
-                          <ProjectSections
-                            tree={tree}
-                            projects={projects}
-                            directory={directory}
-                            renderProject={renderProject}
-                            onReorder={reorder}
-                            loading={loading}
-                            onSelect={onSelectTask}
-                            refresh={refresh}
-                            onCreate={() => action(() => start())}
-                            onAddProject={() => setCreating(true)}
-                            hasExpandedProjects={hasExpandedProjects}
-                            canToggleProjects={expandableProjects.length > 0}
-                            onToggleProjects={() =>
-                              preferences.setAllExpanded(expandableProjects, !hasExpandedProjects)
-                            }
-                          />
-                        </>
+                        hasAnyProjectsViewMatch ? (
+                          <>
+                            <ProjectTaskRows
+                              kind="pinned"
+                              tasks={pinnedTasks}
+                              onSelect={onSelectTask}
+                              refresh={refresh}
+                            />
+                            <SortableProjects
+                              projects={displayProjects.filter((project) => project.pinned)}
+                              renderProject={renderProject}
+                              onReorder={reorder}
+                            />
+                            <ProjectSections
+                              tree={filteredTree}
+                              projects={displayProjects}
+                              directory={directory}
+                              renderProject={renderProject}
+                              onReorder={reorder}
+                              loading={loading}
+                              onSelect={onSelectTask}
+                              refresh={refresh}
+                              onCreate={() => action(() => start())}
+                              onAddProject={() => setCreating(true)}
+                              hasExpandedProjects={hasExpandedProjects}
+                              canToggleProjects={expandableProjects.length > 0}
+                              onToggleProjects={() =>
+                                preferences.setAllExpanded(expandableProjects, !hasExpandedProjects)
+                              }
+                            />
+                          </>
+                        ) : (
+                          filterEmptyNotice
+                        )
                       ) : view === "grouped" ? (
-                        <>
-                          <ProjectTaskRows
-                            kind="pinned"
-                            tasks={selectProjectRows(tree, { kind: "pinned" })}
-                            onSelect={onSelectTask}
-                            refresh={refresh}
-                          />
-                          <TaskGroupedView
-                            tasks={tree.tasks}
-                            onSelect={onSelectTask}
-                            refresh={refresh}
-                            scrollRef={scrollRef}
-                            toolbarTarget={groupedToolbar}
-                            stickyTarget={groupedSticky}
-                            workspacePath={props.workspacePath}
-                            workspaceIdentity={props.workspaceIdentity}
-                            onCreate={(groupId) =>
-                              action(() => start(undefined, undefined, groupId))
-                            }
-                          />
-                        </>
+                        hasAnyGroupedViewMatch ? (
+                          <>
+                            <ProjectTaskRows
+                              kind="pinned"
+                              tasks={pinnedTasks}
+                              onSelect={onSelectTask}
+                              refresh={refresh}
+                            />
+                            <TaskGroupedView
+                              tasks={filteredTree.tasks}
+                              onSelect={onSelectTask}
+                              refresh={refresh}
+                              scrollRef={scrollRef}
+                              toolbarTarget={groupedToolbar}
+                              stickyTarget={groupedSticky}
+                              workspacePath={props.workspacePath}
+                              workspaceIdentity={props.workspaceIdentity}
+                              onCreate={(groupId) =>
+                                action(() => start(undefined, undefined, groupId))
+                              }
+                            />
+                          </>
+                        ) : (
+                          filterEmptyNotice
+                        )
+                      ) : isFiltering && chronologicalTasks.length === 0 ? (
+                        filterEmptyNotice
                       ) : (
                         <ProjectTaskRows
                           key={view}
                           kind={view}
-                          tasks={selectProjectRows(view === "unread" ? authoritativeTree : tree, {
-                            kind: view,
-                          })}
+                          tasks={chronologicalTasks}
                           onSelect={onSelectTask}
                           refresh={refresh}
                         />

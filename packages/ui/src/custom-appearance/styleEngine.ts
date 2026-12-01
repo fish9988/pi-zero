@@ -95,6 +95,9 @@ function buildAppearanceCss(config: CustomAppearanceConfig, resolvedMode: Custom
         `--color-brand: ${palette.brand};`,
         `--color-primary: ${palette.brand};`,
         `--color-primary-foreground: ${primaryFg};`,
+        // 修复：深色主题下 :root.theme-zai-dark 将 --color-foreground-inverse 设为 #000000，
+        // 自定义配色覆写 --color-brand 后若不同步覆写该变量，发送/主操作按钮（bg-brand text-foreground-inverse）会出现黑字。
+        `--color-foreground-inverse: ${primaryFg};`,
         `--color-resize-handle: color-mix(in srgb, ${palette.brand} 72%, transparent);`,
         `--color-foreground: ${palette.foreground};`,
         `--color-foreground-subtle: ${palette.foregroundSubtle};`,
