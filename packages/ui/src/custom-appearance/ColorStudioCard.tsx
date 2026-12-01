@@ -1,5 +1,14 @@
 import { useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Image, Moon, RotateCcw, Sun } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Image,
+  Moon,
+  RotateCcw,
+  Sun,
+} from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { Card, CardContent } from "@/components/ui/card.js";
@@ -11,75 +20,35 @@ import {
   AppearanceSettingRow,
   AppearanceSlider,
 } from "./AppearancePrimitives.js";
-import {
-  BUILTIN_APPEARANCE_PRESETS,
-  DEFAULT_DARK_COLORS,
-  DEFAULT_LIGHT_COLORS,
-} from "./presets.js";
+import { evaluateSeedContrasts } from "./colorEngine.js";
+import { BUILTIN_APPEARANCE_PRESETS, DEFAULT_DARK_SEEDS, DEFAULT_LIGHT_SEEDS } from "./presets.js";
 import { useCustomAppearanceStore } from "./store.js";
-import type { CustomBaseMode, CustomThemeColorOverrides } from "./types.js";
+import type { CustomBaseMode, PaletteEdgeStyle, PaletteSeedMode } from "./types.js";
 
-const COLOR_GROUPS: Array<{
-  id: string;
-  title: string;
-  fields: Array<{
-    key: keyof CustomThemeColorOverrides;
-    label: string;
-  }>;
+type EditableSeedKey = "accent" | "canvas" | "text" | "code" | "link";
+
+const SEED_FIELDS: Array<{
+  key: EditableSeedKey;
+  label: string;
+  hint: string;
+  contrastKey?: "accent" | "text" | "code" | "link";
 }> = [
-  {
-    id: "canvas",
-    title: "画布与层级",
-    fields: [
-      { key: "background", label: "主界面底色" },
-      { key: "sidebar", label: "左侧栏底色" },
-      { key: "card", label: "卡片与面板" },
-    ],
-  },
-  {
-    id: "chat",
-    title: "对话与强调",
-    fields: [
-      { key: "input", label: "输入框底色" },
-      { key: "userBubble", label: "用户气泡" },
-      { key: "brand", label: "主强调色" },
-    ],
-  },
-  {
-    id: "typography",
-    title: "文字与边框",
-    fields: [
-      { key: "foreground", label: "主要文字" },
-      { key: "foregroundSubtle", label: "次要文字" },
-      { key: "border", label: "分割与边框" },
-    ],
-  },
-  {
-    id: "markdown",
-    title: "聊天输出层级",
-    fields: [
-      { key: "markdownHeading", label: "标题文字 (H1–H6)" },
-      { key: "markdownStrong", label: "加粗强调" },
-      { key: "markdownLink", label: "超链接色" },
-      { key: "markdownCodeText", label: "行内代码字色" },
-      { key: "markdownCodeBg", label: "行内代码底色" },
-      { key: "markdownQuote", label: "引用与列表标记" },
-    ],
-  },
+  { key: "accent", label: "强调色", hint: "发送按钮、开关与关键高亮", contrastKey: "accent" },
+  { key: "canvas", label: "画布背景", hint: "自动派生侧栏、卡片、气泡与边框" },
+  { key: "text", label: "正文文字", hint: "主要文字、标题与次要灰度", contrastKey: "text" },
+  { key: "code", label: "行内代码", hint: "行内代码字色（底色自动派生）", contrastKey: "code" },
+  { key: "link", label: "超链接", hint: "聊天正文链接高亮色", contrastKey: "link" },
 ];
 
-function resolveReferencePalette(
-  presetId: string,
-  mode: CustomBaseMode,
-): CustomThemeColorOverrides {
-  const base = mode === "dark" ? DEFAULT_DARK_COLORS : DEFAULT_LIGHT_COLORS;
+function resolveReferenceSeeds(presetId: string, mode: CustomBaseMode): PaletteSeedMode {
+  const fallback = mode === "dark" ? DEFAULT_DARK_SEEDS : DEFAULT_LIGHT_SEEDS;
   const preset = BUILTIN_APPEARANCE_PRESETS.find((item) => item.id === presetId);
-  const patch = mode === "dark" ? preset?.patch.darkColors : preset?.patch.lightColors;
-  return { ...base, ...patch };
+  if (!preset) return fallback;
+  return mode === "dark" ? preset.darkSeeds : preset.lightSeeds;
 }
 
 function normalizeHexInput(value: string): string {
-  return value.startsWith("#") && value.length === 7 ? value : "#38bdf8";
+  return /^#[0-9a-f]{6}$/i.test(value.trim()) ? value.trim() : "#d97757";
 }
 
 export function ColorStudioCard({
@@ -95,21 +64,28 @@ export function ColorStudioCard({
 }) {
   const config = useCustomAppearanceStore((state) => state.config);
   const updateConfig = useCustomAppearanceStore((state) => state.updateConfig);
-  const setColor = useCustomAppearanceStore((state) => state.setColor);
+  const setSeedColor = useCustomAppearanceStore((state) => state.setSeedColor);
+  const setPaletteEdges = useCustomAppearanceStore((state) => state.setPaletteEdges);
+  const renameCustomScheme = useCustomAppearanceStore((state) => state.renameCustomScheme);
 
-  // 默认收起 15 项精细调色面板，保持主题页清爽，需要微调时再展开
   const [paletteExpanded, setPaletteExpanded] = useState(false);
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
 
-  const activePalette = editingMode === "dark" ? config.darkColors : config.lightColors;
-  const referencePalette = resolveReferencePalette(referencePresetId, editingMode);
+  const activeSeeds = editingMode === "dark" ? config.darkSeeds : config.lightSeeds;
+  const referenceSeeds = resolveReferenceSeeds(referencePresetId, editingMode);
+  const contrasts = evaluateSeedContrasts(activeSeeds, editingMode);
+  const activeCustomScheme = config.customSchemes.find((item) => item.id === config.activePresetId);
 
   const previewSwatches = [
-    activePalette.background,
-    activePalette.sidebar,
-    activePalette.userBubble,
-    activePalette.brand,
+    activeSeeds.accent,
+    activeSeeds.canvas,
+    activeSeeds.text,
+    activeSeeds.code,
+    activeSeeds.link,
   ];
+
+  const hasLowContrast =
+    !contrasts.text.ok || !contrasts.code.ok || !contrasts.link.ok || !contrasts.accent.ok;
 
   const handleWallpaperFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
@@ -138,36 +114,40 @@ export function ColorStudioCard({
   return (
     <section className="min-w-0 space-y-3">
       <AppearanceSectionHeader
-        title="配色微调"
-        description="按语义分层精细调整浅色与深色两套配色令牌，或叠加半透明背景壁纸。"
+        title="种子色微调与壁纸"
+        description="只需调整 5 个种子色，其余侧栏、选中态、气泡与边框自动按色阶派生并实时校验对比度。"
       />
 
       <Card className="overflow-hidden rounded-xl border border-border bg-card py-0 shadow-none">
         <CardContent className="space-y-0 px-0">
-          {/* Master switch + scheme selector header */}
+          {/* Master switch + scheme mode switcher */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-ui-base font-medium text-foreground">启用自定义颜色</span>
-                  {config.enableCustomColors ? (
-                    <span className="flex items-center gap-1" aria-hidden="true">
-                      {previewSwatches.map((hex, idx) => (
-                        <span
-                          key={idx}
-                          className="size-2.5 rounded-full border border-border"
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </span>
-                  ) : null}
-                </div>
-                <p className="mt-0.5 text-ui-sm leading-5 text-foreground-subtle">
-                  {config.enableCustomColors
-                    ? `正在覆盖${editingMode === "light" ? "浅色" : "深色"}模式令牌，支持单项还原`
-                    : "关闭时完全沿用官方默认浅色与深色配色"}
-                </p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ui-base font-medium text-foreground">5 种子色自动派生</span>
+                {config.enableCustomColors ? (
+                  <span className="flex items-center gap-1" aria-hidden="true">
+                    {previewSwatches.map((hex, idx) => (
+                      <span
+                        key={idx}
+                        className="size-2.5 rounded-full border border-border"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </span>
+                ) : null}
+                {config.enableCustomColors && hasLowContrast ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium text-warning-surface-foreground">
+                    <AlertTriangle className="size-3" />
+                    部分对比度偏低
+                  </span>
+                ) : null}
               </div>
+              <p className="mt-0.5 text-ui-sm leading-5 text-foreground-subtle">
+                {config.enableCustomColors
+                  ? `正在编辑${editingMode === "light" ? "浅色" : "深色"}种子色，点击右侧箭头展开微调`
+                  : "关闭时完全沿用 Pi Zero 原生明暗配色"}
+              </p>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -175,7 +155,7 @@ export function ColorStudioCard({
                 <>
                   <div
                     role="group"
-                    aria-label="编辑配色方案"
+                    aria-label="编辑明暗方案"
                     className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
                   >
                     <button
@@ -193,7 +173,7 @@ export function ColorStudioCard({
                       )}
                     >
                       <Sun className="size-3" />
-                      浅色方案
+                      浅色
                     </button>
                     <button
                       type="button"
@@ -210,7 +190,7 @@ export function ColorStudioCard({
                       )}
                     >
                       <Moon className="size-3" />
-                      深色方案
+                      深色
                     </button>
                   </div>
 
@@ -218,7 +198,7 @@ export function ColorStudioCard({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={paletteExpanded ? "收起配色面板" : "展开配色面板"}
+                    aria-label={paletteExpanded ? "收起配色微调" : "展开配色微调"}
                     aria-expanded={paletteExpanded}
                     onClick={() => setPaletteExpanded((prev) => !prev)}
                   >
@@ -239,79 +219,153 @@ export function ColorStudioCard({
                     ...prev,
                     enableCustomColors: checked,
                   }));
-                  if (checked) {
-                    setPaletteExpanded(true);
-                  }
+                  if (checked) setPaletteExpanded(true);
                 }}
               />
             </div>
           </div>
 
-          {/* 4 Semantic Color Sub-Groups in balanced 2x2 grid */}
+          {/* 5-Seed Color Studio Panel */}
           {config.enableCustomColors && paletteExpanded ? (
-            <div className="border-t border-border bg-surface/40 p-4">
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {COLOR_GROUPS.map((group) => (
-                  <div
-                    key={group.id}
-                    className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card"
-                  >
-                    <div className="border-b border-border bg-surface/60 px-3 py-1.5 text-ui-xs font-medium text-foreground-subtle">
-                      {group.title}
-                    </div>
-                    <div className="divide-y divide-border">
-                      {group.fields.map((field) => {
-                        const value = activePalette[field.key];
-                        const defaultValue = referencePalette[field.key];
-                        const isModified = value.toLowerCase() !== defaultValue.toLowerCase();
-                        return (
-                          <div
-                            key={field.key}
-                            className="flex items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-hover"
-                          >
-                            <label className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2">
-                              <span className="flex min-w-0 items-center gap-2.5">
-                                <span
-                                  className="relative flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border shadow-xs transition-colors hover:border-border-hover"
-                                  style={{ backgroundColor: value }}
-                                >
-                                  <input
-                                    type="color"
-                                    aria-label={`${field.label}颜色`}
-                                    value={normalizeHexInput(value)}
-                                    onChange={(event) =>
-                                      setColor(editingMode, field.key, event.currentTarget.value)
-                                    }
-                                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                                  />
-                                </span>
-                                <span className="truncate text-ui-sm font-medium text-foreground">
-                                  {field.label}
-                                </span>
-                              </span>
-                              <span className="shrink-0 font-mono text-ui-xs uppercase tabular-nums text-foreground-subtle">
-                                {value}
-                              </span>
-                            </label>
-
-                            {isModified ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                title={`还原为 ${defaultValue}`}
-                                aria-label={`还原${field.label}`}
-                                onClick={() => setColor(editingMode, field.key, defaultValue)}
-                              >
-                                <RotateCcw className="size-3 text-foreground-subtle" />
-                              </Button>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
+            <div className="space-y-4 border-t border-border bg-surface/40 p-4">
+              {/* Custom scheme name + Dark edge style */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {activeCustomScheme ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-ui-xs font-medium text-foreground-subtle">
+                      方案名称
+                    </span>
+                    <Input
+                      value={activeCustomScheme.name}
+                      maxLength={32}
+                      aria-label="自定义配色方案名称"
+                      onChange={(event) =>
+                        renameCustomScheme(activeCustomScheme.id, event.currentTarget.value)
+                      }
+                      className="h-8 max-w-xs"
+                    />
                   </div>
-                ))}
+                ) : (
+                  <span className="text-ui-xs text-foreground-subtle">
+                    微调内置预设会自动切为自定义状态；点击上方「复制」可存为独立方案。
+                  </span>
+                )}
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-ui-xs font-medium text-foreground-subtle">深色描边</span>
+                  <div
+                    role="group"
+                    aria-label="深色描边风格"
+                    className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
+                  >
+                    {(
+                      [
+                        { id: "highlight", label: "高光描边" },
+                        { id: "surface", label: "平色描边" },
+                      ] as Array<{ id: PaletteEdgeStyle; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={config.paletteEdges === opt.id}
+                        onClick={() => setPaletteEdges(opt.id)}
+                        className={cn(
+                          "h-6 rounded-md px-2 text-ui-xs font-medium transition-colors",
+                          config.paletteEdges === opt.id
+                            ? "bg-card text-foreground shadow-xs"
+                            : "text-foreground-subtle hover:text-foreground",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 5 Seed Color Pickers with live WCAG Contrast Ratio */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {SEED_FIELDS.map((field) => {
+                  const value = activeSeeds[field.key];
+                  const refValue = referenceSeeds[field.key];
+                  const isModified = value.toLowerCase() !== refValue.toLowerCase();
+                  const contrast = field.contrastKey ? contrasts[field.contrastKey] : null;
+
+                  return (
+                    <div
+                      key={field.key}
+                      className="flex items-center justify-between gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5"
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                        <span
+                          className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border shadow-xs"
+                          style={{ backgroundColor: value }}
+                        >
+                          <input
+                            type="color"
+                            aria-label={`${field.label}颜色`}
+                            value={normalizeHexInput(value)}
+                            onChange={(event) =>
+                              setSeedColor(editingMode, field.key, event.currentTarget.value)
+                            }
+                            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-ui-sm font-medium text-foreground">
+                              {field.label}
+                            </span>
+                            <span className="font-mono text-[11px] uppercase tabular-nums text-foreground-subtlest">
+                              {value}
+                            </span>
+                          </div>
+                          <div className="truncate text-[11px] text-foreground-subtle">
+                            {field.hint}
+                          </div>
+                        </div>
+                      </label>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {contrast ? (
+                          <span
+                            title={
+                              contrast.ok
+                                ? `对比度 ${contrast.ratio.toFixed(1)}:1，满足无障碍清晰度要求`
+                                : `对比度 ${contrast.ratio.toFixed(1)}:1，低于推荐阈值 ${contrast.minRatio}:1`
+                            }
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+                              contrast.ok
+                                ? "bg-surface text-foreground-subtle"
+                                : "bg-warning-surface font-medium text-warning-surface-foreground",
+                            )}
+                          >
+                            {contrast.ok ? (
+                              <CheckCircle2 className="size-3 text-emerald-500" />
+                            ) : (
+                              <AlertTriangle className="size-3" />
+                            )}
+                            {contrast.ratio.toFixed(1)}:1
+                          </span>
+                        ) : null}
+
+                        {isModified ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            title={`还原为 ${refValue}`}
+                            aria-label={`还原${field.label}`}
+                            onClick={() => setSeedColor(editingMode, field.key, refValue)}
+                          >
+                            <RotateCcw className="size-3 text-foreground-subtle" />
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : null}
@@ -324,7 +378,7 @@ export function ColorStudioCard({
                 背景壁纸与毛玻璃层
               </span>
             }
-            description="将图片铺在窗口底层，工作台面板与侧栏以半透明质感透出背景。"
+            description="将图片铺在窗口底层，工作台面板与侧栏以半透明质感透出背景（终端保持高不透明度）。"
             control={
               <Switch
                 aria-label="启用背景壁纸与毛玻璃层"

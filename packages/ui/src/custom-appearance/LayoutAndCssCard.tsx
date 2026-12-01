@@ -98,6 +98,46 @@ export function ReadingLayoutSection() {
         </div>
 
         <AppearanceSettingRow
+          label="左侧栏列表密度"
+          description="宽松模式贴近 Claude Desktop 呼吸感；紧凑模式可在单屏展示更多历史会话。"
+          control={
+            <div
+              role="radiogroup"
+              aria-label="左侧栏列表密度"
+              className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
+            >
+              {(
+                [
+                  { id: "relaxed", label: "宽松" },
+                  { id: "compact", label: "紧凑" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={layout.sidebarDensity === opt.id}
+                  onClick={() =>
+                    updateConfig((prev) => ({
+                      ...prev,
+                      layout: { ...prev.layout, sidebarDensity: opt.id },
+                    }))
+                  }
+                  className={cn(
+                    "h-6 rounded-md px-2.5 text-ui-xs font-medium transition-colors",
+                    layout.sidebarDensity === opt.id
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-foreground-subtle hover:text-foreground",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          }
+        />
+
+        <AppearanceSettingRow
           label="隐藏半高拉伸边界"
           description="鼠标悬停聊天区左侧边缘 0.15 秒显现拖拽条，双击可快速还原默认宽度。"
           control={

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Plus, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { Card, CardContent } from "@/components/ui/card.js";
@@ -14,18 +14,22 @@ import {
   AppearanceSlider,
 } from "./AppearancePrimitives.js";
 import {
+  BUNDLED_FONT_INTER,
+  BUNDLED_FONT_JETBRAINS_MONO,
+  BUNDLED_FONT_NOTO_SERIF,
+} from "./bundledFonts.js";
+import {
   FALLBACK_CJK_FONTS,
   FALLBACK_MONO_FONTS,
   FALLBACK_WESTERN_FONTS,
   querySystemLocalFonts,
-  resolveFontCandidate,
   type LocalFontEntry,
   type LocalFontLoadStatus,
 } from "./fontLoader.js";
 import { BUILTIN_FONT_PAIRING_PRESETS } from "./presets.js";
 import { useCustomAppearanceStore } from "./store.js";
 import { resolveChatStrongWeight } from "./styleEngine.js";
-import type { ChatStrongWeight, FontPairingPreset } from "./types.js";
+import type { ChatStrongWeight } from "./types.js";
 
 type FontScope = "ui" | "chat" | "mono";
 
@@ -34,6 +38,34 @@ const FONT_SCOPE_TABS: Array<{ id: FontScope; label: string }> = [
   { id: "chat", label: "聊天正文" },
   { id: "mono", label: "等宽代码" },
 ];
+
+const RECOMMENDED_BY_SCOPE: Record<FontScope, string[]> = {
+  ui: [
+    BUNDLED_FONT_INTER,
+    "Sarasa UI SC",
+    "Noto Sans CJK SC",
+    "HarmonyOS Sans SC",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+  ],
+  chat: [
+    BUNDLED_FONT_INTER,
+    BUNDLED_FONT_NOTO_SERIF,
+    "Sarasa UI SC",
+    "Noto Serif CJK SC",
+    "Noto Sans CJK SC",
+    "LXGW WenKai",
+    "Source Han Serif SC",
+  ],
+  mono: [
+    BUNDLED_FONT_JETBRAINS_MONO,
+    "Sarasa Term SC",
+    "JetBrains Mono",
+    "Cascadia Mono",
+    "Fira Code",
+    "Noto Sans CJK SC",
+  ],
+};
 
 const WEIGHT_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 300, label: "300 细体" },
@@ -49,162 +81,282 @@ const STRONG_WEIGHT_OPTIONS: Array<{ value: ChatStrongWeight; label: string }> =
   { value: 700, label: "700 标准粗体" },
 ];
 
-function FontFamilyCombobox({
-  label,
-  value,
-  placeholder,
-  options,
+function OrderedFontStackEditor({
+  scopeLabel,
+  stack,
+  recommendedOptions,
+  systemOptions,
   onChange,
 }: {
-  label: string;
-  value: string;
-  placeholder: string;
-  options: string[];
-  onChange: (value: string) => void;
+  scopeLabel: string;
+  stack: string[];
+  recommendedOptions: string[];
+  systemOptions: string[];
+  onChange: (next: string[]) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [filterText, setFilterText] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!dropdownOpen) return;
     const handleOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setFilterText("");
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [open]);
+  }, [dropdownOpen]);
 
-  const filteredOptions = useMemo(() => {
-    const query = filterText.trim().toLowerCase();
-    if (!query) return options.slice(0, 80);
-    return options.filter((family) => family.toLowerCase().includes(query)).slice(0, 80);
-  }, [filterText, options]);
+  const pinnedSet = useMemo(() => new Set(stack.map((item) => item.toLowerCase())), [stack]);
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filteredRecommended = useMemo(
+    () =>
+      recommendedOptions.filter(
+        (family) =>
+          !pinnedSet.has(family.toLowerCase()) &&
+          (!normalizedQuery || family.toLowerCase().includes(normalizedQuery)),
+      ),
+    [normalizedQuery, pinnedSet, recommendedOptions],
+  );
+
+  const recommendedSet = useMemo(
+    () => new Set(recommendedOptions.map((item) => item.toLowerCase())),
+    [recommendedOptions],
+  );
+
+  const filteredSystem = useMemo(
+    () =>
+      systemOptions
+        .filter(
+          (family) =>
+            !pinnedSet.has(family.toLowerCase()) &&
+            !recommendedSet.has(family.toLowerCase()) &&
+            (!normalizedQuery || family.toLowerCase().includes(normalizedQuery)),
+        )
+        .slice(0, 80),
+    [normalizedQuery, pinnedSet, recommendedSet, systemOptions],
+  );
+
+  const addFamily = (family: string) => {
+    const trimmed = family.trim();
+    if (!trimmed) return;
+    if (pinnedSet.has(trimmed.toLowerCase())) return;
+    onChange([...stack, trimmed]);
+    setQuery("");
+  };
+
+  const moveItem = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= stack.length) return;
+    const next = [...stack];
+    const [moved] = next.splice(index, 1);
+    if (moved !== undefined) {
+      next.splice(target, 0, moved);
+      onChange(next);
+    }
+  };
+
+  const removeItem = (index: number) => {
+    onChange(stack.filter((_, i) => i !== index));
+  };
+
+  const canAddCustom =
+    query.trim().length > 0 &&
+    !pinnedSet.has(normalizedQuery) &&
+    !filteredRecommended.some((f) => f.toLowerCase() === normalizedQuery) &&
+    !filteredSystem.some((f) => f.toLowerCase() === normalizedQuery);
 
   return (
-    <div ref={containerRef} className="relative min-w-0 space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-ui-sm font-medium text-foreground">{label}</span>
-        {value ? (
-          <button
-            type="button"
-            onClick={() => {
-              onChange("");
-              setFilterText("");
+    <div className="space-y-3">
+      {/* Pinned ordered stack */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ui-xs font-medium text-foreground-subtle">
+            {scopeLabel}置顶顺序 · {stack.length} 个（靠前优先命中）
+          </span>
+          {stack.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="inline-flex items-center gap-1 text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
+            >
+              <RotateCcw className="size-3" />
+              清空恢复默认
+            </button>
+          ) : null}
+        </div>
+
+        {stack.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border bg-surface/40 px-3 py-2 text-ui-xs text-foreground-subtlest">
+            当前跟随系统默认回退栈；在下方搜索或选择字体添加到优先级列表。
+          </div>
+        ) : (
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface/40">
+            {stack.map((family, index) => (
+              <div
+                key={family}
+                className="flex items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-hover"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="w-5 shrink-0 font-mono text-[11px] tabular-nums text-foreground-subtlest">
+                    #{index + 1}
+                  </span>
+                  <span
+                    className="truncate text-ui-sm font-medium text-foreground"
+                    style={{ fontFamily: `"${family}", system-ui, sans-serif` }}
+                  >
+                    {family}
+                  </span>
+                  {family.startsWith("PiZero ") ? (
+                    <span className="shrink-0 rounded-md bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand">
+                      内置
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={index === 0}
+                    aria-label={`上移 ${family}`}
+                    onClick={() => moveItem(index, -1)}
+                  >
+                    <ArrowUp className="size-3" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={index === stack.length - 1}
+                    aria-label={`下移 ${family}`}
+                    onClick={() => moveItem(index, 1)}
+                  >
+                    <ArrowDown className="size-3" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`移除 ${family}`}
+                    onClick={() => removeItem(index)}
+                  >
+                    <X className="size-3" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Grouped searchable picker */}
+      <div ref={pickerRef} className="relative">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-subtlest" />
+          <Input
+            size="default"
+            value={query}
+            placeholder="搜索推荐或本机字体，或直接输入字体家族名添加…"
+            onFocus={() => setDropdownOpen(true)}
+            onChange={(event) => {
+              setQuery(event.currentTarget.value);
+              if (!dropdownOpen) setDropdownOpen(true);
             }}
-            className="inline-flex items-center gap-1 text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
-          >
-            <RotateCcw className="size-3" />
-            默认
-          </button>
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setDropdownOpen(false);
+                event.currentTarget.blur();
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                if (filteredRecommended.length > 0 && filteredRecommended[0]) {
+                  addFamily(filteredRecommended[0]);
+                } else if (filteredSystem.length > 0 && filteredSystem[0]) {
+                  addFamily(filteredSystem[0]);
+                } else if (query.trim()) {
+                  addFamily(query.trim());
+                }
+              }
+            }}
+            className="pl-8 pr-8"
+          />
+          {query ? (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => setQuery("")}
+              className="absolute inset-y-0 right-2 flex items-center text-foreground-subtle hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        {dropdownOpen ? (
+          <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
+            {canAddCustom ? (
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => addFamily(query.trim())}
+                className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-sm font-medium text-brand hover:bg-hover"
+              >
+                <Plus className="size-3.5" />
+                添加 “{query.trim()}”
+              </button>
+            ) : null}
+
+            {filteredRecommended.length > 0 ? (
+              <div className="py-1">
+                <div className="px-2.5 py-1 text-[11px] font-medium text-foreground-subtlest">
+                  推荐字体
+                </div>
+                {filteredRecommended.map((family) => (
+                  <button
+                    key={family}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => addFamily(family)}
+                    className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm text-foreground transition-colors hover:bg-hover"
+                    style={{ fontFamily: `"${family}", system-ui, sans-serif` }}
+                  >
+                    <span className="truncate">{family}</span>
+                    <Plus className="size-3.5 shrink-0 text-foreground-subtle" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {filteredSystem.length > 0 ? (
+              <div className="border-t border-border py-1">
+                <div className="px-2.5 py-1 text-[11px] font-medium text-foreground-subtlest">
+                  本机字体（{systemOptions.length}）
+                </div>
+                {filteredSystem.map((family) => (
+                  <button
+                    key={family}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => addFamily(family)}
+                    className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm text-foreground transition-colors hover:bg-hover"
+                    style={{ fontFamily: `"${family}", system-ui, sans-serif` }}
+                  >
+                    <span className="truncate">{family}</span>
+                    <Plus className="size-3.5 shrink-0 text-foreground-subtle" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {filteredRecommended.length === 0 && filteredSystem.length === 0 && !canAddCustom ? (
+              <div className="px-2.5 py-2 text-ui-xs text-foreground-subtlest">没有匹配的字体</div>
+            ) : null}
+          </div>
         ) : null}
       </div>
-
-      <div className="relative">
-        <Input
-          size="default"
-          value={open ? filterText : value}
-          placeholder={value || placeholder}
-          onFocus={() => {
-            setFilterText(value);
-            setOpen(true);
-          }}
-          onChange={(event) => {
-            const next = event.currentTarget.value;
-            setFilterText(next);
-            onChange(next);
-            if (!open) setOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setOpen(false);
-              setFilterText("");
-              event.currentTarget.blur();
-            } else if (event.key === "Enter" && open && filteredOptions.length > 0) {
-              event.preventDefault();
-              const first = filteredOptions[0];
-              if (first) {
-                onChange(first);
-                setOpen(false);
-                setFilterText("");
-              }
-            }
-          }}
-          className="pr-8"
-        />
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={`展开${label}列表`}
-          onClick={() => {
-            setOpen((prev) => {
-              const next = !prev;
-              if (next) setFilterText("");
-              return next;
-            });
-          }}
-          className="absolute inset-y-0 right-1.5 flex items-center px-1 text-foreground-subtle hover:text-foreground"
-        >
-          <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-        </button>
-      </div>
-
-      {open ? (
-        <div className="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
-          <div className="flex items-center gap-1.5 border-b border-border px-2 py-1 text-ui-xs text-foreground-subtlest">
-            <Search className="size-3" />
-            <span>直接输入过滤或自定义字体名（共 {options.length} 个候选）</span>
-          </div>
-          <button
-            type="button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              onChange("");
-              setOpen(false);
-              setFilterText("");
-            }}
-            className={cn(
-              "mt-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm transition-colors hover:bg-hover",
-              !value ? "bg-selected font-medium text-foreground" : "text-foreground-subtle",
-            )}
-          >
-            <span>跟随系统默认</span>
-            {!value ? <Check className="size-3.5 text-brand" /> : null}
-          </button>
-          {filteredOptions.length === 0 ? (
-            <div className="px-2.5 py-2 text-ui-xs text-foreground-subtlest">
-              无匹配本机字体，回车或直接离开将保留手动输入的字体名
-            </div>
-          ) : (
-            filteredOptions.map((family) => {
-              const active = value.toLowerCase() === family.toLowerCase();
-              return (
-                <button
-                  key={family}
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    onChange(family);
-                    setOpen(false);
-                    setFilterText("");
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-ui-sm transition-colors hover:bg-hover",
-                    active ? "bg-selected font-medium text-foreground" : "text-foreground",
-                  )}
-                  style={{ fontFamily: `"${family}", system-ui, sans-serif` }}
-                >
-                  <span className="truncate">{family}</span>
-                  {active ? <Check className="size-3.5 shrink-0 text-brand" /> : null}
-                </button>
-              );
-            })
-          )}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -265,6 +417,8 @@ export function FontCustomizeCard({
   const platform = usePlatform();
   const fonts = useCustomAppearanceStore((state) => state.config.fonts);
   const updateConfig = useCustomAppearanceStore((state) => state.updateConfig);
+  const setFontStack = useCustomAppearanceStore((state) => state.setFontStack);
+  const applyTypefacePreset = useCustomAppearanceStore((state) => state.applyTypefacePreset);
 
   const [activeScope, setActiveScope] = useState<FontScope>("ui");
   const [loadStatus, setLoadStatus] = useState<LocalFontLoadStatus>("idle");
@@ -281,119 +435,45 @@ export function FontCustomizeCard({
     void loadLocalFonts();
   }, [loadLocalFonts]);
 
-  const westernTextOptions = useMemo(
-    () =>
-      localFonts.length > 0
-        ? [
-            ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
-            ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
-          ]
-        : Array.from(new Set([...FALLBACK_WESTERN_FONTS, ...FALLBACK_CJK_FONTS])),
-    [localFonts],
-  );
-
-  const cjkOptions = useMemo(
-    () =>
-      localFonts.length > 0
-        ? [
-            ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
-            ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
-          ]
-        : FALLBACK_CJK_FONTS,
-    [localFonts],
-  );
-
-  const monoOptions = useMemo(
-    () =>
-      localFonts.length > 0
-        ? [
-            ...localFonts.filter((f) => f.isLikelyMono && !f.isLikelyCjk).map((f) => f.family),
-            ...localFonts.filter((f) => f.isLikelyMono && f.isLikelyCjk).map((f) => f.family),
-            ...localFonts.filter((f) => !f.isLikelyMono).map((f) => f.family),
-          ]
-        : FALLBACK_MONO_FONTS,
-    [localFonts],
-  );
-
-  const hasCustomScope = (scope: FontScope): boolean => {
-    const target = fonts[scope];
-    return Boolean(target.westernFamily || target.cjkFamily || target.weight !== 400);
-  };
+  const systemOptionsByScope = useMemo(() => {
+    const allFallback = Array.from(
+      new Set([...FALLBACK_CJK_FONTS, ...FALLBACK_WESTERN_FONTS, ...FALLBACK_MONO_FONTS]),
+    );
+    if (localFonts.length === 0) {
+      return { ui: allFallback, chat: allFallback, mono: FALLBACK_MONO_FONTS };
+    }
+    const textSorted = [
+      ...localFonts.filter((f) => f.isLikelyCjk).map((f) => f.family),
+      ...localFonts.filter((f) => !f.isLikelyCjk).map((f) => f.family),
+    ];
+    const monoSorted = [
+      ...localFonts.filter((f) => f.isLikelyMono).map((f) => f.family),
+      ...localFonts.filter((f) => !f.isLikelyMono).map((f) => f.family),
+    ];
+    return { ui: textSorted, chat: textSorted, mono: monoSorted };
+  }, [localFonts]);
 
   const activeConfig = fonts[activeScope];
-  const westernOptions = activeScope === "mono" ? monoOptions : westernTextOptions;
-  const westernPlaceholder =
-    activeScope === "mono"
-      ? "如 JetBrains Mono、Cascadia Code"
-      : activeScope === "chat"
-        ? "如 Georgia、Inter"
-        : "如 Inter、Segoe UI";
-  const cjkPlaceholder =
-    activeScope === "mono"
-      ? "如 Sarasa Term SC、Noto Sans CJK SC"
-      : activeScope === "chat"
-        ? "如 Sarasa UI SC、霞鹜文楷"
-        : "如 Sarasa UI SC、Noto Sans CJK SC";
-
-  const updateActiveFont = (
-    patch: Partial<{ westernFamily: string; cjkFamily: string; weight: number }>,
-  ) => {
-    updateConfig((prev) => ({
-      ...prev,
-      fonts: {
-        ...prev.fonts,
-        enabled: true,
-        activePairingPresetId: "",
-        [activeScope]: {
-          ...prev.fonts[activeScope],
-          ...patch,
-        },
-      },
-    }));
-  };
-
-  const resolvedStrongWeight = resolveChatStrongWeight(fonts.chat.weight, fonts.chat.strongWeight);
+  const activeStack = fonts.stacks?.[activeScope] ?? [];
   const availableFamilyNames = loadStatus === "ready" ? localFonts.map((f) => f.family) : [];
-
-  const applyFontPairingPreset = (preset: FontPairingPreset) => {
-    const isSystemReset = preset.id === "system-default";
-    updateConfig((prev) => ({
-      ...prev,
-      fonts: {
-        ...prev.fonts,
-        enabled: !isSystemReset,
-        activePairingPresetId: preset.id,
-        ui: {
-          westernFamily: resolveFontCandidate(preset.ui.westernCandidates, availableFamilyNames),
-          cjkFamily: resolveFontCandidate(preset.ui.cjkCandidates, availableFamilyNames),
-          weight: preset.ui.weight,
-        },
-        chat: {
-          westernFamily: resolveFontCandidate(preset.chat.westernCandidates, availableFamilyNames),
-          cjkFamily: resolveFontCandidate(preset.chat.cjkCandidates, availableFamilyNames),
-          weight: preset.chat.weight,
-          strongWeight: preset.chat.strongWeight,
-          fontSizePx: preset.chat.fontSizePx,
-          lineHeight: preset.chat.lineHeight,
-        },
-        mono: {
-          westernFamily: resolveFontCandidate(preset.mono.westernCandidates, availableFamilyNames),
-          cjkFamily: resolveFontCandidate(preset.mono.cjkCandidates, availableFamilyNames),
-          weight: preset.mono.weight,
-        },
-      },
-    }));
-  };
-
+  const resolvedStrongWeight = resolveChatStrongWeight(fonts.chat.weight, fonts.chat.strongWeight);
   const activePairingId = fonts.activePairingPresetId || (!fonts.enabled ? "system-default" : "");
+
+  const hasCustomScope = (scope: FontScope): boolean => {
+    const stack = fonts.stacks?.[scope] ?? [];
+    const target = fonts[scope];
+    return (
+      stack.length > 0 || Boolean(target.westernFamily || target.cjkFamily || target.weight !== 400)
+    );
+  };
 
   return (
     <div className="min-w-0 space-y-6">
-      {/* 1. 统一字号与行距卡片（收口原分散在 3 处的字号设置） */}
+      {/* 1. 统一字号与行距 */}
       <section className="min-w-0 space-y-3">
         <AppearanceSectionHeader
           title="字号与行距"
-          description="集中调节界面框架、聊天正文与代码块的字号和行距，顶部预览实时同步。"
+          description="集中调节界面、聊天正文与代码块字号，顶部样板实时同步。"
         />
         <Card className="overflow-hidden rounded-xl border border-border bg-card py-0 shadow-none">
           <CardContent className="space-y-0 px-0">
@@ -482,21 +562,20 @@ export function FontCustomizeCard({
         </Card>
       </section>
 
-      {/* 2. 字体族与字重搭配 */}
+      {/* 2. 内置字体风格 & 有序字体栈 */}
       <section className="min-w-0 space-y-3">
         <AppearanceSectionHeader
-          title="字体搭配与字重"
-          description="一键应用推荐中英文字体组合，或分别细调界面 UI、聊天正文与等宽代码字体栈。"
+          title="字体风格与有序字体栈"
+          description="已内置 Inter / Noto Serif / JetBrains Mono 可变字体，支持搜索本机字体并自定义置顶优先级。"
         />
 
         <Card className="overflow-visible rounded-xl border border-border bg-card py-0 shadow-none">
           <CardContent className="space-y-0 px-0">
-            {/* Header row */}
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-ui-base font-medium text-foreground">启用自定义字体栈</div>
                 <div className="mt-0.5 text-ui-sm leading-5 text-foreground-subtle">
-                  支持中英文双槽位混排与独立字重；关闭时自动恢复系统默认字体。
+                  关闭时回到系统默认排版；开启后按各角色置顶顺序渲染。
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -508,11 +587,7 @@ export function FontCustomizeCard({
                   onClick={() => void loadLocalFonts()}
                 >
                   <RefreshCw className={cn("size-3", loadStatus === "loading" && "animate-spin")} />
-                  {loadStatus === "ready"
-                    ? `${localFonts.length} 个本机字体`
-                    : loadStatus === "denied"
-                      ? "重新扫描字体"
-                      : "扫描本机字体"}
+                  {loadStatus === "ready" ? `${localFonts.length} 个本机字体` : "扫描本机字体"}
                 </Button>
                 <Switch
                   aria-label="启用自定义字体栈"
@@ -527,14 +602,9 @@ export function FontCustomizeCard({
               </div>
             </div>
 
-            {/* Quick curated font pairing presets with active state */}
+            {/* 4 One-Click Typeface Presets */}
             <div className="space-y-2 border-t border-border px-4 py-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-ui-xs font-medium text-foreground-subtle">一键字体搭配</span>
-                <span className="text-ui-xs text-foreground-subtlest">
-                  按本机已安装字体自动择优命中
-                </span>
-              </div>
+              <span className="text-ui-xs font-medium text-foreground-subtle">一键字体风格</span>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {BUILTIN_FONT_PAIRING_PRESETS.map((preset) => {
                   const active = activePairingId === preset.id;
@@ -543,7 +613,7 @@ export function FontCustomizeCard({
                       key={preset.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => applyFontPairingPreset(preset)}
+                      onClick={() => applyTypefacePreset(preset.id, availableFamilyNames)}
                       className={cn(
                         "flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
                         active
@@ -569,13 +639,13 @@ export function FontCustomizeCard({
               </div>
             </div>
 
-            {/* Segmented font tier tabs + structured combobox fields */}
+            {/* Ordered Stack Editor per role */}
             {fonts.enabled ? (
               <div className="space-y-4 border-t border-border px-4 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div
                     role="tablist"
-                    aria-label="字体作用域"
+                    aria-label="字体角色"
                     className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
                   >
                     {FONT_SCOPE_TABS.map((tab) => {
@@ -612,28 +682,30 @@ export function FontCustomizeCard({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <FontFamilyCombobox
-                    label={activeScope === "mono" ? "代码西文字体" : "西文 / 数字字体"}
-                    value={activeConfig.westernFamily}
-                    placeholder={westernPlaceholder}
-                    options={westernOptions}
-                    onChange={(westernFamily) => updateActiveFont({ westernFamily })}
-                  />
-                  <FontFamilyCombobox
-                    label={activeScope === "mono" ? "代码中文搭配" : "中文字体"}
-                    value={activeConfig.cjkFamily}
-                    placeholder={cjkPlaceholder}
-                    options={cjkOptions}
-                    onChange={(cjkFamily) => updateActiveFont({ cjkFamily })}
-                  />
-                </div>
+                <OrderedFontStackEditor
+                  scopeLabel={
+                    FONT_SCOPE_TABS.find((t) => t.id === activeScope)?.label ?? activeScope
+                  }
+                  stack={activeStack}
+                  recommendedOptions={RECOMMENDED_BY_SCOPE[activeScope]}
+                  systemOptions={systemOptionsByScope[activeScope]}
+                  onChange={(nextStack) => setFontStack(activeScope, nextStack)}
+                />
 
                 <div className="space-y-1.5">
                   <span className="text-ui-sm font-medium text-foreground">字重</span>
                   <WeightSegmentPicker
                     value={activeConfig.weight}
-                    onChange={(weight) => updateActiveFont({ weight })}
+                    onChange={(weight) =>
+                      updateConfig((prev) => ({
+                        ...prev,
+                        fonts: {
+                          ...prev.fonts,
+                          activePairingPresetId: "",
+                          [activeScope]: { ...prev.fonts[activeScope], weight },
+                        },
+                      }))
+                    }
                   />
                 </div>
 

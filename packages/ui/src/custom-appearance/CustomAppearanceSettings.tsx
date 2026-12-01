@@ -32,7 +32,7 @@ const APPEARANCE_TABS: Array<{
 }> = [
   { id: "theme", label: "主题与配色", icon: Palette },
   { id: "typography", label: "字体与字号", icon: Type },
-  { id: "reading-code", label: "阅读与代码", icon: LayoutGrid },
+  { id: "reading-code", label: "侧栏与代码", icon: LayoutGrid },
   { id: "advanced", label: "高级 CSS", icon: Code2 },
 ];
 

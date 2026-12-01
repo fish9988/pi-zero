@@ -1,16 +1,10 @@
-import { Sparkles } from "lucide-react";
-import { CodeBlock } from "@/components/ai-elements/code-block.js";
-import { getCodePreviewTheme } from "@/lib/codePreviewPreferences.js";
-import type { CodePreviewSettings } from "@/store/index.js";
-import { buildCssFontStack } from "./fontLoader.js";
+import { ArrowUp, Sparkles } from "lucide-react";
+import { resolveContrastForeground } from "./colorEngine.js";
 import { BUILTIN_APPEARANCE_PRESETS } from "./presets.js";
 import { useCustomAppearanceStore } from "./store.js";
 import { resolveChatStrongWeight } from "./styleEngine.js";
 import type { CustomBaseMode } from "./types.js";
-
-const PREVIEW_CODE_SAMPLE = `export function resolveWorkspace(path: string) {
-  return { engine: "pi-native", cwd: path, idleTtlMs: 300_000 };
-}`;
+import type { CodePreviewSettings } from "@/store/index.js";
 
 export function LiveAppearancePreviewCard({
   resolvedMode,
@@ -22,27 +16,14 @@ export function LiveAppearancePreviewCard({
   codePreviewSettings: CodePreviewSettings;
 }) {
   const config = useCustomAppearanceStore((state) => state.config);
-  const activePreset = BUILTIN_APPEARANCE_PRESETS.find(
+  const activeBuiltin = BUILTIN_APPEARANCE_PRESETS.find(
     (preset) => preset.id === config.activePresetId,
   );
-  const activeCodeTheme = getCodePreviewTheme(resolvedMode, codePreviewSettings);
+  const activeCustom = config.customSchemes.find((scheme) => scheme.id === config.activePresetId);
+  const schemeLabel = activeCustom?.name ?? activeBuiltin?.name ?? "自定义配色";
 
-  const previewUiStack = buildCssFontStack(
-    config.fonts.ui.westernFamily,
-    config.fonts.ui.cjkFamily,
-    "system-ui, sans-serif",
-  );
-  const previewChatStack = buildCssFontStack(
-    config.fonts.chat.westernFamily,
-    config.fonts.chat.cjkFamily,
-    previewUiStack,
-  );
-  const previewMonoStack = buildCssFontStack(
-    config.fonts.mono.westernFamily,
-    config.fonts.mono.cjkFamily,
-    '"Cascadia Mono", "JetBrains Mono", ui-monospace, monospace',
-  );
-
+  const palette = resolvedMode === "dark" ? config.darkColors : config.lightColors;
+  const accentFg = resolveContrastForeground(palette.brand);
   const chatFontSize = config.fonts.enabled ? config.fonts.chat.fontSizePx : uiFontSizePx;
   const chatLineHeight = config.fonts.enabled ? config.fonts.chat.lineHeight : 1.65;
   const chatWeight = config.fonts.enabled ? config.fonts.chat.weight : 400;
@@ -55,13 +36,13 @@ export function LiveAppearancePreviewCard({
       data-testid="appearance-live-preview"
       className="overflow-hidden rounded-xl border border-border bg-card"
     >
-      {/* Preview metadata bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/60 px-3.5 py-2">
+      {/* Compact metadata strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/60 px-3.5 py-1.5">
         <div className="flex items-center gap-2">
           <Sparkles className="size-3.5 text-brand" />
-          <span className="text-ui-xs font-medium text-foreground">实时外观预览</span>
+          <span className="text-ui-xs font-medium text-foreground">实时样板</span>
           <span className="rounded-md bg-card px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
-            {activePreset ? activePreset.name : "自定义配色"}
+            {schemeLabel}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-ui-xs tabular-nums text-foreground-subtlest">
@@ -75,71 +56,70 @@ export function LiveAppearancePreviewCard({
         </div>
       </div>
 
-      {/* Live conversation + markdown + code canvas */}
-      <div className="space-y-3 bg-background p-4">
-        {/* User message bubble */}
-        <div className="flex justify-end">
+      {/* Concise DSH-style sample bar: sidebar swatch + prose/code/link + accent send button */}
+      <div className="flex min-w-0 items-stretch bg-background">
+        {/* Mini sidebar preview strip */}
+        <div
+          aria-hidden="true"
+          className="hidden w-32 shrink-0 flex-col justify-between border-r border-border bg-sidebar p-2.5 sm:flex"
+        >
+          <div className="space-y-1">
+            <div className="truncate rounded-md bg-selected px-2 py-1 text-ui-xs font-medium text-foreground">
+              当前会话
+            </div>
+            <div className="truncate rounded-md px-2 py-1 text-ui-xs text-foreground-subtle">
+              历史任务
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 px-1 text-[11px] text-foreground-subtlest">
+            <span className="size-2 rounded-full bg-brand" />
+            <span>Pi Zero</span>
+          </div>
+        </div>
+
+        {/* Main prose + inline code + link + send button */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div
-            data-v4-user-input-bubble="true"
-            className="max-w-[85%] rounded-xl border border-border bg-user-message-bubble px-3 py-1.5 text-foreground"
+            data-conversation-selectable="true"
+            className="min-w-0 flex-1 space-y-1 text-foreground"
             style={{
               fontFamily: config.fonts.enabled
-                ? `var(--zcode-chat-font, ${previewChatStack})`
+                ? "var(--zcode-chat-font, var(--font-sans))"
                 : undefined,
               fontSize: `${chatFontSize}px`,
               lineHeight: chatLineHeight,
               fontWeight: chatWeight,
             }}
           >
-            帮我看看当前工作台的字体、配色和代码块效果。
+            <div className="truncate font-semibold" style={{ fontWeight: strongWeight }}>
+              今天想做点什么？
+            </div>
+            <p className="m-0 text-ui-sm leading-6 text-foreground">
+              先运行{" "}
+              <code
+                className="rounded-[5px] bg-[var(--color-markdown-inline-code-bg,color-mix(in_srgb,var(--color-foreground)_6%,transparent))] px-[0.38em] py-[0.08em] font-mono text-[0.9em] text-[var(--color-markdown-inline-code-fg,var(--color-foreground))]"
+                style={{ fontWeight: config.fonts.enabled ? config.fonts.mono.weight : 400 }}
+              >
+                pi-zero --check
+              </code>{" "}
+              再看看{" "}
+              <span
+                className="underline underline-offset-3"
+                style={{ color: "var(--color-markdown-link, var(--color-brand))" }}
+              >
+                变更记录
+              </span>
+            </p>
           </div>
-        </div>
 
-        {/* Assistant markdown + syntax highlighted code */}
-        <div
-          data-conversation-selectable="true"
-          className="space-y-2 text-foreground"
-          style={{
-            fontFamily: config.fonts.enabled
-              ? `var(--zcode-chat-font, ${previewChatStack})`
-              : undefined,
-            fontSize: `${chatFontSize}px`,
-            lineHeight: chatLineHeight,
-            fontWeight: chatWeight,
-          }}
-        >
-          <p className="m-0">
-            已按当前外观实时渲染：
-            <strong style={{ fontWeight: strongWeight }}>中英文混排粗体</strong>、
-            <code
-              className="mx-1 rounded-[4px] bg-[var(--color-markdown-inline-code-bg,color-mix(in_srgb,var(--color-foreground)_8%,transparent))] px-[0.35em] py-[0.06em] text-[0.92em] text-[var(--color-markdown-inline-code-fg,var(--color-foreground))]"
-              style={{
-                fontFamily: config.fonts.enabled
-                  ? `var(--font-mono, ${previewMonoStack})`
-                  : undefined,
-                fontWeight: config.fonts.enabled ? config.fonts.mono.weight : 400,
-              }}
-            >
-              pi-zero
-            </code>
-            行内代码与下方语法高亮代码块。
-          </p>
-
-          <blockquote className="m-0 border-l-2 border-border pl-3 text-foreground-subtle">
-            切换主题、字号、代码高亮或壁纸时，此处会同步生效，无需离开设置页。
-          </blockquote>
-
-          <div className="pt-0.5">
-            <CodeBlock
-              code={PREVIEW_CODE_SAMPLE}
-              language="typescript"
-              theme={activeCodeTheme}
-              showLineNumbers={codePreviewSettings.showLineNumbers}
-              wrapLongLines={codePreviewSettings.wrapLongLines}
-              fontSizePx={codePreviewSettings.fontSizePx}
-              className="overflow-hidden rounded-lg border border-border"
-            />
-          </div>
+          <span
+            aria-hidden="true"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-ui-xs font-medium shadow-xs"
+            style={{ backgroundColor: palette.brand, color: accentFg }}
+          >
+            <span>发送</span>
+            <ArrowUp className="size-3.5" />
+          </span>
         </div>
       </div>
     </div>
