@@ -81,7 +81,10 @@ export function PiConversationOverlays({
   sessionId,
   btwOpen,
   btwInitialQuestion,
+  conversationRows,
   onBtwOpenChange,
+  onInsertToComposer,
+  onPromoteSideChatToSession,
   treeOpen,
   onTreeOpenChange,
   onForked,
@@ -94,7 +97,11 @@ export function PiConversationOverlays({
         workspacePath={workspacePath}
         sessionId={sessionId}
         initialQuestion={btwInitialQuestion}
+        conversationRows={conversationRows}
         onClose={() => onBtwOpenChange(false)}
+        onInsertToComposer={onInsertToComposer}
+        onPromoteToSession={onPromoteSideChatToSession}
+        onForked={onForked}
       />
       <PiBranchTreeDialog
         open={treeOpen}

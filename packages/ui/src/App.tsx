@@ -48,7 +48,7 @@ import {
 } from "@/lib/quickPickConversationNavigation.js";
 import { setPendingSettingsSection, type SettingsSectionId } from "@/lib/settingsNavigation.js";
 import { runWorkspaceVisibleCommand } from "@/lib/workspaceVisibleCommand.js";
-import { ZCODE_PRODUCT_DOCS_URL } from "@/lib/productDocs.js";
+import { dispatchPiConversationAction } from "@/pi-conversation/index.js";
 import appLogoUrl from "@/assets/provider-icons/logo-zai.svg";
 import { resolveTheme } from "@/useTheme.js";
 import { WorkspaceShellLayout } from "@/app-shell/WorkspaceShellLayout.js";
@@ -352,7 +352,6 @@ export function App({
     useState<ChatSearchResultHighlightRequest | null>(null);
   const [fileChangeFindState, setFileChangeFindState] = useState(createTaskFindNavigationState);
   const [fileChangeFindMatchCount, setFileChangeFindMatchCount] = useState(0);
-  const [canOpenCommunityFromQuickPick, setCanOpenCommunityFromQuickPick] = useState(false);
   const [gitSelectedSourceId, setGitSelectedSourceId] = useState<GitChangeSourceId>("unstaged");
   const [gitRefreshVersion, setGitRefreshVersion] = useState(0);
   const { browserRestoreUrls, handleBrowserUrlChange } = useTaskSidePaneMemoryBridge({
@@ -708,12 +707,6 @@ export function App({
   const handleOpenQuickPick = useCallback(() => {
     setIsQuickPickOpen((open) => !open);
   }, []);
-  const isLoggedIn = Boolean(user);
-  const handleOpenFeedback = useCallback(() => {}, []);
-  const handleOpenCommunity = useCallback(() => platform.openCommunity(), [platform]);
-  const handleOpenProductDocs = useCallback(() => {
-    platform.openExternal(ZCODE_PRODUCT_DOCS_URL);
-  }, [platform]);
   const themeTarget = resolveTheme(theme) === "dark" ? "light" : "dark";
   const handleSwitchTheme = useCallback(() => {
     setTheme(themeTarget);
@@ -1037,39 +1030,15 @@ export function App({
       : null,
   });
 
-  useEffect(() => {
-    let disposed = false;
-
-    void platform.canOpenCommunity(locale).then(
-      (visible) => {
-        if (!disposed) {
-          setCanOpenCommunityFromQuickPick(visible);
-        }
-      },
-      () => {
-        if (!disposed) {
-          setCanOpenCommunityFromQuickPick(false);
-        }
-      },
-    );
-
-    return () => {
-      disposed = true;
-    };
-  }, [locale, platform]);
-
   const quickPickCommands = useMemo(
     () =>
       createQuickPickCommands({
         supportsTerminal: !isOfficeMode,
         supportsReview: !isOfficeMode,
         allowOpenWorkspace,
-        canOpenCommunity: canOpenCommunityFromQuickPick,
         isSidebarVisible,
+        hasActiveSession: Boolean(activeTaskId),
         supportsEmbeddedBrowser,
-        // quick pick 命令只关心登录态布尔值。
-        // 如果依赖完整 user 对象，auth store 返回等价新引用时会重建整组 command/run 闭包。
-        isLoggedIn,
         themeTarget,
         shortcuts: {
           newTask: newTaskShortcutLabel,
@@ -1081,18 +1050,58 @@ export function App({
           createTask: () => runVisibleWorkspaceCommand(() => handleCreateTaskIfWritable()),
           openWorkspace: () => runVisibleWorkspaceCommand(onOpenWorkspace),
           openSettings: openSettingsTab,
+          openPiModelsCredentialsSettings: () => {
+            handleOpenSettingsSection("pi-credentials");
+          },
+          openPiModelsThinkingSettings: () => {
+            handleOpenSettingsSection("modelProvider");
+          },
           openSkillsSettings: () => {
             handleOpenSettingsSection("pi-extensions");
           },
           openMcpSettings: () => {
             handleOpenSettingsSection("pi-mcp-tools");
           },
+          openAppearanceSettings: () => {
+            handleOpenSettingsSection("appearance");
+          },
+          ...(services.piConfigService
+            ? {
+                openPiSideChat: () =>
+                  runVisibleWorkspaceCommand(() =>
+                    dispatchPiConversationAction({
+                      kind: "btw",
+                      workspacePath: workspaceAbsPath,
+                      sessionId: activeTaskId,
+                    }),
+                  ),
+                openPiBranchTree: () =>
+                  runVisibleWorkspaceCommand(() =>
+                    dispatchPiConversationAction({
+                      kind: "tree",
+                      workspacePath: workspaceAbsPath,
+                      sessionId: activeTaskId,
+                    }),
+                  ),
+                compactPiContext: () =>
+                  runVisibleWorkspaceCommand(() =>
+                    dispatchPiConversationAction({
+                      kind: "compact",
+                      workspacePath: workspaceAbsPath,
+                      sessionId: activeTaskId,
+                    }),
+                  ),
+                exportPiHtml: () =>
+                  runVisibleWorkspaceCommand(() =>
+                    dispatchPiConversationAction({
+                      kind: "export",
+                      workspacePath: workspaceAbsPath,
+                      sessionId: activeTaskId,
+                    }),
+                  ),
+              }
+            : {}),
           switchTheme: handleSwitchTheme,
-          openFeedback: handleOpenFeedback,
-          openCommunity: handleOpenCommunity,
-          openProductDocs: handleOpenProductDocs,
-          login: undefined,
-          logout: undefined,
           toggleSidebar: () => runVisibleWorkspaceCommand(handleToggleSidebar),
           toggleTerminal: () => runVisibleWorkspaceCommand(handleToggleTerminalIfWritable),
           togglePreview: () => runVisibleWorkspaceCommand(handleToggleBrowser),
@@ -1109,14 +1118,11 @@ export function App({
         },
       }),
     [
+      activeTaskId,
       reloadExtensions,
       handleOpenExtensionLogs,
       allowOpenWorkspace,
       isOfficeMode,
-      canOpenCommunityFromQuickPick,
-      handleOpenCommunity,
-      handleOpenFeedback,
-      handleOpenProductDocs,
       handleOpenSettingsSection,
       handleSwitchTheme,
       handleOpenBrowserTab,
@@ -1125,7 +1131,6 @@ export function App({
       handleToggleBrowser,
       handleToggleSidebar,
       handleToggleTerminalIfWritable,
-      isLoggedIn,
       isSidebarVisible,
       newTaskShortcutLabel,
       handleCreateTaskIfWritable,
@@ -1133,10 +1138,12 @@ export function App({
       runVisibleWorkspaceCommand,
       openSettingsTab,
       openWorkspaceShortcutLabel,
+      services.piConfigService,
       supportsEmbeddedBrowser,
       toggleSidebarShortcutLabel,
       toggleTerminalShortcutLabel,
       themeTarget,
+      workspaceAbsPath,
     ],
   );
   const taskFindDialogProps = useMemo<TaskFindDialogProps>(

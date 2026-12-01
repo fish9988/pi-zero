@@ -166,6 +166,7 @@ import { parseModelPickerValue } from "@/lib/zcodeSessionProjection.js";
 import { prepareComposerRecentReceipt } from "@/lib/composerRecent.js";
 import { useComposerClientNamespace } from "@/hooks/useServices.js";
 import {
+  persistV4ComposerDraft,
   readPendingTaskDraft,
   resolveComposerScope,
   composerScopeKey,
@@ -204,6 +205,7 @@ import {
   ConversationComposer,
   type ConversationComposerSendOptions,
   type ConversationComposerSendResult,
+  type ExternalTextInsertRequest,
 } from "@/v4/ConversationComposer.js";
 import {
   useConversationDropTarget,
@@ -1776,8 +1778,23 @@ export function SessionPane({
     (store) =>
       store.getWorkspaceState(workspacePath, workspaceIdentity).draftRuntimeInvalidationVersion,
   );
+  const piComposerInsertCounterRef = useRef(0);
+  const [piComposerInsertRequest, setPiComposerInsertRequest] =
+    useState<ExternalTextInsertRequest | null>(null);
+  const handleInsertPiSideChatToComposer = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    piComposerInsertCounterRef.current += 1;
+    setPiComposerInsertRequest({
+      // 使用负自增 requestId，与 zcodeSessionStore 的正数序号隔离，避免与草稿预填冲突。
+      requestId: -piComposerInsertCounterRef.current,
+      text: trimmed,
+      mode: "replace",
+    });
+  }, []);
   const handleExternalTextInsertApplied = useCallback(
     (requestId: number) => {
+      setPiComposerInsertRequest((current) => (current?.requestId === requestId ? null : current));
       useZCodeSessionStore
         .getState()
         .clearComposerTextInsertRequest(workspacePath, requestId, workspaceIdentity);
@@ -3161,6 +3178,55 @@ export function SessionPane({
     availableModels: [],
   });
 
+  const piCompressionCommandRef = useRef<((command: string) => void) | null>(null);
+
+  const handlePromotePiSideChatToSession = useCallback(
+    async (summaryText: string) => {
+      const piService = baseWorkspaceServices.piConfigService;
+      if (sessionId && piService) {
+        const res = await piService.runSessionAction({
+          op: "fork",
+          workspacePath,
+          sessionId,
+        });
+        if (res.op === "fork") {
+          persistV4ComposerDraft(
+            workspacePath,
+            workspaceIdentity,
+            res.result.sessionId,
+            { text: summaryText },
+            newTaskComposerScope,
+          );
+          setPiBtwOpen(false);
+          toast(
+            locale.startsWith("zh")
+              ? "已转为独立会话，并将侧边讨论预填到输入框"
+              : "Promoted to standalone session with side chat summary prefilled",
+          );
+          onSessionCreated?.(res.result.sessionId);
+          return;
+        }
+      }
+      handleInsertPiSideChatToComposer(summaryText);
+      setPiBtwOpen(false);
+      toast(
+        locale.startsWith("zh")
+          ? "已将侧边讨论填入输入框，可直接发送开启新会话"
+          : "Prefilled side chat summary into composer to start a session",
+      );
+    },
+    [
+      baseWorkspaceServices.piConfigService,
+      handleInsertPiSideChatToComposer,
+      locale,
+      newTaskComposerScope,
+      onSessionCreated,
+      sessionId,
+      workspaceIdentity,
+      workspacePath,
+    ],
+  );
+
   useEffect(() => {
     if (readOnly || focused === false) return;
     return subscribePiConversationAction((detail) => {
@@ -3180,6 +3246,16 @@ export function SessionPane({
         setPiTreeOpen(true);
       } else if (detail.kind === "export") {
         void handlePiExportHtml();
+      } else if (detail.kind === "compact") {
+        if (!sessionId) {
+          toast(
+            locale.startsWith("zh")
+              ? "当前为草稿态，发送消息后即可压缩上下文"
+              : "Send a message first to compact context",
+          );
+          return;
+        }
+        piCompressionCommandRef.current?.("/compact");
       }
     });
   }, [
@@ -5433,6 +5509,7 @@ export function SessionPane({
     },
     [createSubmissionFromComposer, dispatchSlashCommand, sessionId],
   );
+  piCompressionCommandRef.current = handleSendCompressionCommand;
 
   // 误停排障需要区分按钮与 Esc；普通 info 在生产禁用，必须走生命周期日志。
   const handleStop = useCallback(
@@ -6521,7 +6598,11 @@ export function SessionPane({
       }
       blockingRequestId={blockingInteractionId}
       listenAddToChatEvents={focused}
-      externalTextInsertRequest={focused && sessionId === null ? composerTextInsertRequest : null}
+      externalTextInsertRequest={
+        focused
+          ? (piComposerInsertRequest ?? (sessionId === null ? composerTextInsertRequest : null))
+          : null
+      }
       onExternalTextInsertApplied={handleExternalTextInsertApplied}
       autoFocusEnabled={focused}
       disabled={
@@ -6705,7 +6786,10 @@ export function SessionPane({
         sessionId={sessionId}
         btwOpen={piBtwOpen}
         btwInitialQuestion={piBtwInitialQuestion}
+        conversationRows={snapshot?.rows.window}
         onBtwOpenChange={handlePiBtwOpenChange}
+        onInsertToComposer={handleInsertPiSideChatToComposer}
+        onPromoteSideChatToSession={handlePromotePiSideChatToSession}
         treeOpen={piTreeOpen}
         onTreeOpenChange={setPiTreeOpen}
         onForked={(newSessionId) => onSessionCreated?.(newSessionId)}

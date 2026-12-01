@@ -1,5 +1,5 @@
 export type PiConversationActionEventDetail = {
-  readonly kind: "btw" | "tree" | "export";
+  readonly kind: "btw" | "tree" | "export" | "compact";
   readonly workspacePath?: string | undefined;
   readonly sessionId?: string | null | undefined;
 };

@@ -5,6 +5,7 @@ import type { GitChangeSourceId, GitDiffResult } from "@zcode/shared";
 import { TID_GIT_PANE } from "@zcode/shared/test-ids";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
+import { toast } from "@/components/ui/toast.js";
 import { FileTextIcon, RefreshCw } from "lucide-react";
 import {
   Select,
@@ -18,6 +19,10 @@ import { useServices } from "@/hooks/useServices.js";
 import { useFileContextActions } from "@/hooks/useFileContextActions.js";
 import { useWorkspaceOpenInEditorTarget } from "@/hooks/useWorkspaceOpenInEditorTarget.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import {
+  dispatchCodeCommentAddToChat,
+  isCodeCommentMarkedRemoved,
+} from "@/lib/codeCommentContext.js";
 import { joinFilePath, isAbsoluteFilePath } from "@/lib/path.js";
 import {
   getDiffCacheKey,
@@ -28,6 +33,8 @@ import {
 import { GitPaneChangeCard } from "@/GitPaneChangeCard.js";
 import { getFileChangeFindState } from "@/GitPane/fileChangeFindSearch.js";
 import { logger } from "@/logger.js";
+import { useCodeCommentPreviewStore } from "@/store/codeCommentPreviewStore.js";
+import { useConfirmDialogStore } from "@/store/confirmDialogStore.js";
 import { useZCodeStore } from "@/store/StoreProvider.js";
 import { resolveTheme } from "@/useTheme.js";
 import { getWorkspaceFileRelativePath } from "@/workspace-file-tree/model.js";
@@ -39,6 +46,66 @@ interface GitDiffLoadState {
 
 const GIT_PANE_CHANGE_ROW_ESTIMATE_PX = 32;
 const GIT_PANE_CHANGE_ROW_OVERSCAN = 14;
+const MAX_REVIEW_COMMENT_PATCH_LINES = 32;
+const MAX_REVIEW_COMMENT_SNIPPET_CHARS = 1500;
+
+function extractDiffReviewQuote(
+  change: GitPaneFileChange,
+  diff: GitDiffResult | null,
+): { startLine: number; endLine: number; selectedText: string } {
+  if (diff?.availability === "patch" && diff.patch) {
+    const rawLines = diff.patch.split(/\r?\n/);
+    let startLine = 1;
+    let endLine = 1;
+    const snippetLines: string[] = [];
+
+    for (const line of rawLines) {
+      if (
+        line.startsWith("diff --git ") ||
+        line.startsWith("index ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("+++ ")
+      ) {
+        continue;
+      }
+      const hunkMatch = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (hunkMatch) {
+        if (snippetLines.length === 0) {
+          const parsedStart = Number(hunkMatch[1]);
+          const parsedCount = Number(hunkMatch[2] ?? "1");
+          if (Number.isFinite(parsedStart) && parsedStart > 0) {
+            startLine = parsedStart;
+            endLine =
+              Number.isFinite(parsedCount) && parsedCount > 0
+                ? parsedStart + parsedCount - 1
+                : parsedStart;
+          }
+        }
+        snippetLines.push(line);
+        continue;
+      }
+      if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) {
+        snippetLines.push(line);
+      }
+      if (snippetLines.length >= MAX_REVIEW_COMMENT_PATCH_LINES) {
+        break;
+      }
+    }
+
+    if (snippetLines.length > 0) {
+      const joined = snippetLines.join("\n").slice(0, MAX_REVIEW_COMMENT_SNIPPET_CHARS).trim();
+      if (joined) {
+        return { startLine, endLine, selectedText: joined };
+      }
+    }
+  }
+
+  return {
+    startLine: 1,
+    endLine: 1,
+    selectedText: `${change.workspaceRelativePath} (+${change.added} -${change.removed})`,
+  };
+}
 
 export function GitPane({
   workspacePath,
@@ -72,7 +139,9 @@ export function GitPane({
   onRevealFileInTree?: (path: string) => void;
 }) {
   const { gitService } = useServices();
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
+  const isZh = locale.toLowerCase().startsWith("zh");
+  const addCodeCommentPreview = useCodeCommentPreviewStore((state) => state.addComment);
   const theme = useZCodeStore((state) => state.theme);
   const codePreviewSettings = useZCodeStore((state) => state.codePreviewSettings);
   const workspaceOpenTarget = useWorkspaceOpenInEditorTarget({
@@ -90,6 +159,8 @@ export function GitPane({
   });
   const resolvedTheme = resolveTheme(theme);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
+  const [commentingPath, setCommentingPath] = useState<string | null>(null);
+  const [discardingPath, setDiscardingPath] = useState<string | null>(null);
   const [diffStateByKey, setDiffStateByKey] = useState<Record<string, GitDiffLoadState>>({});
   const diffGenerationRef = useRef(0);
   const pendingDiffKeysRef = useRef(new Set<string>());
@@ -437,6 +508,162 @@ export function GitPane({
     [onRevealFileInTree, resolveChangePath],
   );
 
+  const handleCommentForPi = useCallback(
+    async (change: GitPaneFileChange) => {
+      if (commentingPath === change.path) {
+        return;
+      }
+      setCommentingPath(change.path);
+      try {
+        const cacheKey = getDiffCacheKey(currentDataset.id, change.path);
+        let resolvedDiff = change.diff ?? diffStateByKey[cacheKey]?.diff ?? null;
+        if (!resolvedDiff && currentDataset.id !== "last-turn") {
+          resolvedDiff = await gitService
+            .getDiff({
+              workspacePath,
+              path: change.path,
+              sourceId: currentDataset.id,
+            })
+            .catch(() => null);
+        }
+
+        const sourcePath = resolveChangePath(change);
+        const sourceTitle =
+          change.workspaceRelativePath.split(/[\\/]/).filter(Boolean).pop() ??
+          change.workspaceRelativePath;
+        const { startLine, endLine, selectedText } = extractDiffReviewQuote(change, resolvedDiff);
+        const commentId = `git-diff-comment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const comment = isZh
+          ? `请检查并处理 ${change.workspaceRelativePath} 的当前变更（+${change.added} -${change.removed}）。`
+          : `Please review and address the changes in ${change.workspaceRelativePath} (+${change.added} -${change.removed}).`;
+
+        dispatchCodeCommentAddToChat({
+          id: commentId,
+          workspacePath,
+          workspaceIdentity,
+          sourcePath,
+          sourceTitle,
+          startLine,
+          endLine,
+          selectedText,
+          comment,
+          contextLabel: intl.formatMessage({ id: "codeViewer.comment.contextLabel" }),
+          commentLabel: intl.formatMessage({ id: "codeViewer.comment.commentLabel" }),
+        });
+
+        if (
+          !isCodeCommentMarkedRemoved({
+            id: commentId,
+            workspacePath,
+            workspaceIdentity,
+          })
+        ) {
+          addCodeCommentPreview({
+            workspacePath,
+            workspaceIdentity,
+            sourcePath,
+            comment: {
+              id: commentId,
+              sourcePath,
+              sourceTitle,
+              startLine,
+              endLine,
+              selectedText,
+              comment,
+            },
+          });
+        }
+
+        toast(
+          isZh
+            ? `已将 ${change.workspaceRelativePath} 变更批注添加到输入框`
+            : `Added diff review comment for ${change.workspaceRelativePath} to composer`,
+        );
+      } finally {
+        setCommentingPath((current) => (current === change.path ? null : current));
+      }
+    },
+    [
+      addCodeCommentPreview,
+      commentingPath,
+      currentDataset.id,
+      diffStateByKey,
+      gitService,
+      intl,
+      isZh,
+      resolveChangePath,
+      workspaceIdentity,
+      workspacePath,
+    ],
+  );
+
+  const handleDiscardChange = useCallback(
+    async (change: GitPaneFileChange) => {
+      if (
+        currentDataset.readonly ||
+        change.isUntracked ||
+        change.isConflicted ||
+        discardingPath === change.path
+      ) {
+        return;
+      }
+
+      const isStagedSource = currentDataset.id === "staged";
+      const confirmed = await useConfirmDialogStore.getState().requestConfirmation({
+        title: isZh ? "撤销此文件修改？" : "Discard changes to this file?",
+        description: isZh
+          ? isStagedSource
+            ? `将丢弃「${change.workspaceRelativePath}」在暂存区和工作区的全部修改并还原至 HEAD，此操作不可撤销。`
+            : `将丢弃「${change.workspaceRelativePath}」在工作区的未暂存修改，此操作不可撤销。`
+          : isStagedSource
+            ? `This will discard both staged and working tree changes in "${change.workspaceRelativePath}" back to HEAD. This cannot be undone.`
+            : `This will discard unstaged working tree changes in "${change.workspaceRelativePath}". This cannot be undone.`,
+        confirmLabel: isZh ? "撤销修改" : "Discard changes",
+        cancelLabel: isZh ? "取消" : "Cancel",
+        confirmVariant: "destructive",
+      });
+      if (!confirmed) {
+        return;
+      }
+
+      setDiscardingPath(change.path);
+      try {
+        await gitService.discardPaths({
+          workspacePath,
+          paths: [change.path],
+          staged: isStagedSource,
+        });
+        setExpandedPath((current) => (current === change.path ? null : current));
+        toast(
+          isZh
+            ? `已撤销 ${change.workspaceRelativePath} 的修改`
+            : `Discarded changes in ${change.workspaceRelativePath}`,
+        );
+        onRefresh();
+      } catch (error) {
+        const message = getErrorMessage(error);
+        logger.warn("[GitPane] 撤销文件修改失败", {
+          workspacePath,
+          sourceId: currentDataset.id,
+          path: change.path,
+          error: message,
+        });
+        toast(isZh ? `撤销修改失败：${message}` : `Failed to discard changes: ${message}`);
+      } finally {
+        setDiscardingPath((current) => (current === change.path ? null : current));
+      }
+    },
+    [
+      currentDataset.id,
+      currentDataset.readonly,
+      discardingPath,
+      gitService,
+      isZh,
+      onRefresh,
+      workspacePath,
+    ],
+  );
+
   const contextMenuLabels = useMemo(
     () => ({
       copyAbsolutePath: intl.formatMessage({ id: "fileActions.copyAbsolutePath" }),
@@ -518,6 +745,11 @@ export function GitPane({
                         path: resolveChangePath(change),
                         deleted: change.kind === "deleted",
                       })}
+                      canDiscard={
+                        !currentDataset.readonly && !change.isUntracked && !change.isConflicted
+                      }
+                      isCommenting={commentingPath === change.path}
+                      isDiscarding={discardingPath === change.path}
                       codePreviewSettings={codePreviewSettings}
                       resolvedTheme={resolvedTheme}
                       onCopyAbsolutePath={handleCopyAbsolutePath}
@@ -527,6 +759,8 @@ export function GitPane({
                       onRevealInFileTree={
                         onRevealFileInTree ? handleRevealChangeInFileTree : undefined
                       }
+                      onCommentForPi={(target) => void handleCommentForPi(target)}
+                      onDiscardChange={(target) => void handleDiscardChange(target)}
                     />
                   </div>
                 );

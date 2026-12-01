@@ -37,7 +37,11 @@ import { toWorkspaceRelativePath } from "@/lib/taskChangeSummary.js";
 import { getPathLeaf } from "@/lib/path.js";
 import { logger } from "@/logger.js";
 import { HighlightedMatchText } from "@/quickpick/HighlightedMatchText.js";
-import { QUICK_PICK_SECTION_ORDER, type QuickPickCommand } from "@/quickpick/quickPickCommands.js";
+import {
+  QUICK_PICK_SECTION_ORDER,
+  resolveQuickPickCommandTitle,
+  type QuickPickCommand,
+} from "@/quickpick/quickPickCommands.js";
 import { QUICK_PICK_ICON_BY_KIND } from "@/quickpick/quickPickCommandIcons.js";
 import {
   quickPickCommandClassName,
@@ -431,7 +435,7 @@ export const CommandCenterDialog = memo(function CommandCenterDialogComponent({
   onOpenCodeViewer: (source: CodeViewerSource) => void;
 }) {
   const { fileService } = useServices();
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const workspaceKey = workspaceIdentity?.trim() || workspaceAbsPath;
   const [rawQuery, setRawQuery] = useState("");
   const [manualScope, setManualScope] = useState<CommandCenterSearchScope>("all");
@@ -509,10 +513,10 @@ export const CommandCenterDialog = memo(function CommandCenterDialogComponent({
       effectiveCommands
         .map((command) => ({
           command,
-          title: intl.formatMessage({ id: command.titleId }),
+          title: resolveQuickPickCommandTitle(command, intl.formatMessage, locale),
         }))
         .filter(({ command, title }) => matchesCommand(command, title, searchQuery)),
-    [effectiveCommands, intl, searchQuery],
+    [effectiveCommands, intl, locale, searchQuery],
   );
   const commandOptionsBySection = useMemo(
     () =>

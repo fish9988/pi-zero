@@ -14,6 +14,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import {
   QUICK_PICK_SECTION_ORDER,
+  resolveQuickPickCommandTitle,
   type QuickPickCommand,
 } from "@/quickpick/quickPickCommands.js";
 import { QUICK_PICK_ICON_BY_KIND } from "@/quickpick/quickPickCommandIcons.js";
@@ -35,7 +36,7 @@ export function QuickPickCommandDialog({
   commands: QuickPickCommand[];
   onOpenChange: (open: boolean) => void;
 }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const groupedCommands = useMemo(
     () =>
       QUICK_PICK_SECTION_ORDER.map((sectionId) => ({
@@ -70,7 +71,7 @@ export function QuickPickCommandDialog({
             >
               {section.commands.map((command) => {
                 const Icon = QUICK_PICK_ICON_BY_KIND[command.icon];
-                const title = intl.formatMessage({ id: command.titleId });
+                const title = resolveQuickPickCommandTitle(command, intl.formatMessage, locale);
                 return (
                   <CommandItem
                     key={command.id}

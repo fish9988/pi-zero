@@ -3,6 +3,7 @@
  */
 import type { ModelSelection, ZCodeSlashCommand, ZCodeTaskMeta } from "@zcode/shared";
 import type { PiSessionEcosystemAction, PiSessionEcosystemResult } from "@zcode/shared/pi-config";
+import type { ConversationRow } from "@zcode/shared/zcode-protocol-v4";
 
 export interface PiSessionActionServices {
   readonly piConfigService?:
@@ -33,7 +34,11 @@ export interface PiBtwPopoverProps {
   readonly workspacePath: string;
   readonly sessionId?: string | null | undefined;
   readonly initialQuestion?: string | undefined;
+  readonly conversationRows?: readonly ConversationRow[] | undefined;
   readonly onClose: () => void;
+  readonly onInsertToComposer?: ((text: string) => void) | undefined;
+  readonly onPromoteToSession?: ((summaryText: string) => void | Promise<void>) | undefined;
+  readonly onForked?: ((newSessionId: string) => void) | undefined;
 }
 
 export interface PiBranchTreeDialogProps {
@@ -50,7 +55,10 @@ export interface PiConversationOverlayProps {
   readonly sessionId: string | null;
   readonly btwOpen: boolean;
   readonly btwInitialQuestion?: string | undefined;
+  readonly conversationRows?: readonly ConversationRow[] | undefined;
   readonly onBtwOpenChange: (open: boolean, initialQuestion?: string) => void;
+  readonly onInsertToComposer?: ((text: string) => void) | undefined;
+  readonly onPromoteSideChatToSession?: ((summaryText: string) => void | Promise<void>) | undefined;
   readonly treeOpen: boolean;
   readonly onTreeOpenChange: (open: boolean) => void;
   readonly onExportHtml: () => void;

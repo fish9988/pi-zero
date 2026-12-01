@@ -1,23 +1,24 @@
 export type QuickPickCommandIcon =
-  | "book"
+  | "appearance"
+  | "branchTree"
   | "browser"
-  | "community"
+  | "compact"
   | "diff"
-  | "feedback"
+  | "export"
   | "folder"
-  | "login"
-  | "logout"
-  | "message"
-  | "mcp"
-  | "reload"
   | "logs"
+  | "mcp"
+  | "message"
+  | "models"
+  | "reload"
   | "settings"
   | "sidebarClose"
   | "sidebarOpen"
+  | "sideChat"
   | "skills"
+  | "terminal"
   | "themeDark"
-  | "themeLight"
-  | "terminal";
+  | "themeLight";
 
 export type QuickPickCommandSectionId =
   | "suggested"
@@ -40,6 +41,11 @@ export interface QuickPickCommand {
   id: string;
   sectionId: QuickPickCommandSectionId;
   titleId: string;
+  /** 可选双语直出标题，用于 Pi 原生快捷指令（不依赖旧 ZCode 静态词条）。 */
+  title?: {
+    readonly zh: string;
+    readonly en: string;
+  };
   icon: QuickPickCommandIcon;
   shortcut?: string;
   keywords: string[];
@@ -47,18 +53,31 @@ export interface QuickPickCommand {
   run: () => void | Promise<void>;
 }
 
+export function resolveQuickPickCommandTitle(
+  command: QuickPickCommand,
+  formatMessage: (descriptor: { id: string }) => string,
+  locale: string,
+): string {
+  if (command.title) {
+    return locale.toLowerCase().startsWith("zh") ? command.title.zh : command.title.en;
+  }
+  return formatMessage({ id: command.titleId });
+}
+
 interface QuickPickCommandHandlers {
   createTask: () => void;
   openWorkspace: () => void;
   openSettings: () => void;
+  openPiModelsCredentialsSettings?: () => void;
+  openPiModelsThinkingSettings?: () => void;
   openSkillsSettings: () => void;
   openMcpSettings: () => void;
+  openAppearanceSettings?: () => void;
+  openPiSideChat?: () => void;
+  openPiBranchTree?: () => void;
+  compactPiContext?: () => void;
+  exportPiHtml?: () => void;
   switchTheme: () => void;
-  openFeedback: () => void | Promise<void>;
-  openCommunity: () => void | Promise<void>;
-  openProductDocs: () => void | Promise<void>;
-  login?: () => void | Promise<void>;
-  logout?: () => void | Promise<void>;
   toggleSidebar: () => void;
   toggleTerminal: () => void;
   togglePreview: () => void;
@@ -73,9 +92,8 @@ interface QuickPickCommandHandlers {
 
 interface CreateQuickPickCommandsOptions {
   allowOpenWorkspace: boolean;
-  canOpenCommunity: boolean;
   isSidebarVisible: boolean;
-  isLoggedIn: boolean;
+  hasActiveSession?: boolean;
   supportsEmbeddedBrowser?: boolean;
   supportsTerminal?: boolean;
   supportsReview?: boolean;
@@ -91,9 +109,8 @@ interface CreateQuickPickCommandsOptions {
 
 export function createQuickPickCommands({
   allowOpenWorkspace,
-  canOpenCommunity: _canOpenCommunity,
   isSidebarVisible,
-  isLoggedIn: _isLoggedIn,
+  hasActiveSession = true,
   supportsEmbeddedBrowser = true,
   supportsTerminal = true,
   supportsReview = true,
@@ -108,7 +125,7 @@ export function createQuickPickCommands({
       titleId: "quickPick.command.newTask",
       icon: "message",
       shortcut: shortcuts.newTask,
-      keywords: ["new", "task", "任务", "新任务", "新建任务"],
+      keywords: ["new", "task", "session", "/new", "任务", "新任务", "新建任务", "新会话"],
       run: handlers.createTask,
     },
     {
@@ -129,6 +146,118 @@ export function createQuickPickCommands({
       keywords: ["settings", "preferences", "配置", "设置"],
       run: handlers.openSettings,
     },
+    ...(handlers.openPiSideChat
+      ? [
+          {
+            id: "pi-side-chat",
+            sectionId: "chat",
+            titleId: "quickPick.command.piSideChat",
+            title: {
+              zh: "侧边小聊 (/btw)",
+              en: "Side Chat (/btw)",
+            },
+            icon: "sideChat",
+            keywords: [
+              "btw",
+              "/btw",
+              "side",
+              "side chat",
+              "sidechat",
+              "ask",
+              "question",
+              "pi",
+              "侧边",
+              "小聊",
+              "问答",
+              "旁白",
+            ],
+            run: handlers.openPiSideChat,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
+    ...(handlers.openPiBranchTree
+      ? [
+          {
+            id: "pi-branch-tree",
+            sectionId: "chat",
+            titleId: "quickPick.command.piBranchTree",
+            title: {
+              zh: "打开分支树 (/tree)",
+              en: "Open Branch Tree (/tree)",
+            },
+            icon: "branchTree",
+            keywords: [
+              "tree",
+              "/tree",
+              "branch",
+              "fork",
+              "rewind",
+              "dag",
+              "pi",
+              "分支",
+              "分支树",
+              "分叉",
+              "回退",
+            ],
+            disabled: !hasActiveSession,
+            run: handlers.openPiBranchTree,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
+    ...(handlers.compactPiContext
+      ? [
+          {
+            id: "pi-compact-context",
+            sectionId: "chat",
+            titleId: "quickPick.command.piCompact",
+            title: {
+              zh: "压缩上下文 (/compact)",
+              en: "Compact Context (/compact)",
+            },
+            icon: "compact",
+            keywords: [
+              "compact",
+              "/compact",
+              "compress",
+              "context",
+              "summarize",
+              "pi",
+              "压缩",
+              "上下文",
+              "总结",
+            ],
+            disabled: !hasActiveSession,
+            run: handlers.compactPiContext,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
+    ...(handlers.exportPiHtml
+      ? [
+          {
+            id: "pi-export-html",
+            sectionId: "chat",
+            titleId: "quickPick.command.piExportHtml",
+            title: {
+              zh: "导出 HTML (/export)",
+              en: "Export HTML (/export)",
+            },
+            icon: "export",
+            keywords: [
+              "export",
+              "/export",
+              "html",
+              "download",
+              "archive",
+              "pi",
+              "导出",
+              "离线",
+              "存档",
+            ],
+            disabled: !hasActiveSession,
+            run: handlers.exportPiHtml,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
     {
       id: "toggle-sidebar",
       sectionId: "panels",
@@ -195,17 +324,108 @@ export function createQuickPickCommands({
       sectionId: "panels",
       titleId: "quickPick.command.addReviewTab",
       icon: "diff",
-      keywords: ["add", "review", "diff", "changes", "添加审查", "审查标签", "变更"],
+      keywords: ["add", "review", "diff", "changes", "git", "添加审查", "审查标签", "变更"],
       run: handlers.openReviewTab,
     },
+    ...(handlers.openPiModelsCredentialsSettings
+      ? [
+          {
+            id: "pi-models-credentials-settings",
+            sectionId: "configure",
+            titleId: "quickPick.command.piModelsCredentials",
+            title: {
+              zh: "打开 Pi 模型与凭据设置",
+              en: "Open Pi Models & Credentials Settings",
+            },
+            icon: "models",
+            keywords: [
+              "pi",
+              "model",
+              "models",
+              "credentials",
+              "auth",
+              "api key",
+              "oauth",
+              "provider",
+              "模型",
+              "凭据",
+              "密钥",
+              "登录",
+            ],
+            run: handlers.openPiModelsCredentialsSettings,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
+    ...(handlers.openPiModelsThinkingSettings
+      ? [
+          {
+            id: "pi-models-thinking-settings",
+            sectionId: "configure",
+            titleId: "settings.modelsThinking.title",
+            icon: "models",
+            keywords: [
+              "pi",
+              "model",
+              "models",
+              "thinking",
+              "effort",
+              "provider",
+              "模型",
+              "思考",
+              "供应商",
+            ],
+            run: handlers.openPiModelsThinkingSettings,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
     {
-      id: "settings",
+      id: "skills-settings",
       sectionId: "configure",
-      titleId: "quickPick.command.settings",
-      icon: "settings",
-      keywords: ["settings", "preferences", "配置", "设置"],
-      run: handlers.openSettings,
+      titleId: "quickPick.command.skills",
+      title: {
+        zh: "打开 Pi 扩展与技能设置",
+        en: "Open Pi Extensions & Skills Settings",
+      },
+      icon: "skills",
+      keywords: [
+        "pi",
+        "extensions",
+        "extension",
+        "skills",
+        "skill",
+        "prompts",
+        "packages",
+        "配置",
+        "扩展",
+        "技能",
+        "插件",
+      ],
+      run: handlers.openSkillsSettings,
     },
+    {
+      id: "mcp-settings",
+      sectionId: "configure",
+      titleId: "quickPick.command.mcpServers",
+      icon: "mcp",
+      keywords: ["mcp", "server", "servers", "tools", "codemode", "MCP", "服务器", "工具"],
+      run: handlers.openMcpSettings,
+    },
+    ...(handlers.openAppearanceSettings
+      ? [
+          {
+            id: "appearance-settings",
+            sectionId: "configure",
+            titleId: "quickPick.command.appearance",
+            title: {
+              zh: "打开外观与主题设置",
+              en: "Open Appearance & Theme Settings",
+            },
+            icon: "appearance",
+            keywords: ["appearance", "theme", "font", "code", "ui", "外观", "主题", "字体", "界面"],
+            run: handlers.openAppearanceSettings,
+          } satisfies QuickPickCommand,
+        ]
+      : []),
     {
       id: "switch-theme",
       sectionId: "configure",
@@ -218,20 +438,12 @@ export function createQuickPickCommands({
       run: handlers.switchTheme,
     },
     {
-      id: "skills-settings",
+      id: "settings",
       sectionId: "configure",
-      titleId: "quickPick.command.skills",
-      icon: "skills",
-      keywords: ["skills", "skill", "配置", "技能"],
-      run: handlers.openSkillsSettings,
-    },
-    {
-      id: "mcp-settings",
-      sectionId: "configure",
-      titleId: "quickPick.command.mcpServers",
-      icon: "mcp",
-      keywords: ["mcp", "server", "servers", "MCP", "服务器"],
-      run: handlers.openMcpSettings,
+      titleId: "quickPick.command.settings",
+      icon: "settings",
+      keywords: ["settings", "preferences", "配置", "设置"],
+      run: handlers.openSettings,
     },
   ];
 
