@@ -4,7 +4,7 @@
  * - 展示 Supermemory 召回计数、扩展开关状态等 TUI 独立信息，并把 `notify` 转发为 Toast、`set_editor_text` 预填至输入框；
  * - 无状态时渲染 null（0 占位高度），超出 3 条或包含多行 widget 时收敛至轻量 Popover。
  */
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { PiSessionExtensionUiSnapshot } from "@zcode/shared/pi-config";
 import { Layers, Sparkles } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.js";
@@ -34,35 +34,39 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
   const onSetEditorTextRef = useRef(onSetEditorText);
   onSetEditorTextRef.current = onSetEditorText;
 
-  const fetchState = useCallback(async () => {
-    if (!service || !sessionId) {
-      setState(null);
-      return;
-    }
-    try {
-      const res = await service.runSessionAction({ op: "getExtensionUiState", sessionId });
-      if (res.op === "getExtensionUiState") {
-        setState(res.state);
-      }
-    } catch {
-      // ignore transient RPC errors
-    }
-  }, [service, sessionId]);
-
   useEffect(() => {
-    void fetchState();
+    // Bugfix: 切换会话时先清空旧会话快照并用 cancelled + 请求序号丢弃迟到的异步响应，
+    // 防止旧会话的 notify / set_editor_text 串入新会话并污染新会话草稿。
+    setState(null);
     if (!service || !sessionId) return;
+    let cancelled = false;
+    let fetchSeq = 0;
+    const loadState = async () => {
+      const requestSeq = ++fetchSeq;
+      try {
+        const res = await service.runSessionAction({ op: "getExtensionUiState", sessionId });
+        if (cancelled || requestSeq !== fetchSeq) return;
+        if (res.op === "getExtensionUiState" && res.state.sessionId === sessionId) {
+          setState(res.state);
+        }
+      } catch {
+        // ignore transient RPC errors
+      }
+    };
+    void loadState();
     const sub = service.onDidChange((event) => {
       if (event.area === "extensionUi" && (!event.sessionId || event.sessionId === sessionId)) {
-        void fetchState();
+        void loadState();
       }
     });
     return () => {
+      cancelled = true;
       sub.dispose();
     };
-  }, [fetchState, service, sessionId]);
+  }, [service, sessionId]);
 
-  const lastNotification = state?.lastNotification;
+  const activeState = sessionId && state?.sessionId === sessionId ? state : null;
+  const lastNotification = activeState?.lastNotification;
   useEffect(() => {
     if (!sessionId || !lastNotification) return;
     const seqKey = lastNotification.seq ?? lastNotification.at;
@@ -82,7 +86,7 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
     });
   }, [lastNotification, sessionId]);
 
-  const pendingEditorText = state?.pendingEditorText;
+  const pendingEditorText = activeState?.pendingEditorText;
   useEffect(() => {
     if (!sessionId || !pendingEditorText) return;
     const applyEditorText = onSetEditorTextRef.current;
@@ -92,14 +96,14 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
     applyEditorText(pendingEditorText.text);
   }, [pendingEditorText, sessionId]);
 
-  if (!state || (state.statuses.length === 0 && state.widgets.length === 0)) {
+  if (!activeState || (activeState.statuses.length === 0 && activeState.widgets.length === 0)) {
     return null;
   }
 
-  const inlineStatuses = state.statuses.slice(0, MAX_INLINE_STATUS_PILLS);
-  const overflowStatuses = state.statuses.slice(MAX_INLINE_STATUS_PILLS);
-  const hasPopoverDetails = overflowStatuses.length > 0 || state.widgets.length > 0;
-  const widgetLineCount = state.widgets.reduce((sum, w) => sum + w.lines.length, 0);
+  const inlineStatuses = activeState.statuses.slice(0, MAX_INLINE_STATUS_PILLS);
+  const overflowStatuses = activeState.statuses.slice(MAX_INLINE_STATUS_PILLS);
+  const hasPopoverDetails = overflowStatuses.length > 0 || activeState.widgets.length > 0;
+  const widgetLineCount = activeState.widgets.reduce((sum, w) => sum + w.lines.length, 0);
 
   return (
     <div
@@ -129,7 +133,10 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
               <span>
                 {overflowStatuses.length > 0
                   ? `+${overflowStatuses.length}`
-                  : tr(`${state.widgets.length} 面板`, `${state.widgets.length} widgets`)}
+                  : tr(
+                      `${activeState.widgets.length} 面板`,
+                      `${activeState.widgets.length} widgets`,
+                    )}
               </span>
             </button>
           </PopoverTrigger>
@@ -138,13 +145,16 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
               <span>{tr("Pi 扩展状态", "Pi Extension Status")}</span>
               {widgetLineCount > 0 ? (
                 <span className="text-[11px] text-foreground-subtlest">
-                  {tr(`${state.widgets.length} 个组件`, `${state.widgets.length} widgets`)}
+                  {tr(
+                    `${activeState.widgets.length} 个组件`,
+                    `${activeState.widgets.length} widgets`,
+                  )}
                 </span>
               ) : null}
             </div>
-            {state.statuses.length > 0 ? (
+            {activeState.statuses.length > 0 ? (
               <div className="space-y-1">
-                {state.statuses.map((entry) => (
+                {activeState.statuses.map((entry) => (
                   <div
                     key={entry.key}
                     className="flex items-start justify-between gap-2 rounded-md bg-secondary/45 px-2 py-1 text-xs"
@@ -159,9 +169,9 @@ export const PiExtensionStatusStrip = memo(function PiExtensionStatusStrip({
                 ))}
               </div>
             ) : null}
-            {state.widgets.length > 0 ? (
+            {activeState.widgets.length > 0 ? (
               <div className="space-y-2 border-t border-border/60 pt-2">
-                {state.widgets.map((widget) => (
+                {activeState.widgets.map((widget) => (
                   <div key={widget.key} className="space-y-1">
                     <div className="font-mono text-[11px] font-medium text-foreground-subtlest">
                       {widget.key}
