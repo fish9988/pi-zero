@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- autoUpdater 需要集中维护 Electron 事件、菜单状态与 IPC 交互，过度拆分会让更新状态流更难追踪 */
-import { app, BrowserWindow, ipcMain, Menu } from "electron";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
 import type { ISettingService } from "@zcode/services";
 import pkg, { CancellationToken } from "electron-updater";
 import semver from "semver";
@@ -132,6 +134,70 @@ interface InitAutoUpdaterOptions {
 let quitAndInstallState: "idle" | "preparing" | "installing" | "recovering" = "idle";
 let pendingDownloadedUpdate: { token: CancellationToken; info: UpdateDownloadedInfoLike } | null =
   null;
+let lastVerifiedUnsignedWindowsInstallerPath: string | null = null;
+
+function readLinuxPackageType(): string | null {
+  if (process.platform !== "linux") {
+    return null;
+  }
+  try {
+    const packageTypePath = join(process.resourcesPath, "package-type");
+    if (!existsSync(packageTypePath)) {
+      return null;
+    }
+    const packageType = readFileSync(packageTypePath, "utf8").trim().toLowerCase();
+    return packageType || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 修复原因：Arch Linux pacman 包使用 .pkg.tar.zst，electron-updater 内置 PacmanUpdater
+ * 会按 .pacman 扩展名检索并尝试在关闭 Host/Agent 后调用 headless pkexec / `pacman -Sy --noconfirm`，
+ * 既会导致安装失败后陷入重启恢复循环，又有局部升级破坏系统库的风险。
+ * Linux 仅 AppImage（带 APPIMAGE 环境变量且非 pacman）支持安全原地自更新；
+ * 其余打包形态保留 GitHub 版本检查与通知，下载/安装入口改为打开 Release 页面由用户安全升级。
+ */
+function shouldUseExternalReleaseUpdateOnLinux(): boolean {
+  if (process.platform !== "linux" || !app.isPackaged) {
+    return false;
+  }
+  const packageType = readLinuxPackageType();
+  if (packageType === "pacman" || autoUpdater instanceof pkg.PacmanUpdater) {
+    return true;
+  }
+  return !process.env.APPIMAGE?.trim();
+}
+
+function buildGithubReleaseTagUrl(version: string | null | undefined): string {
+  const owner = ZCODE_UPDATE_GITHUB_OWNER.trim() || "fish9988";
+  const repo = ZCODE_UPDATE_GITHUB_REPO.trim() || "pi-zero";
+  const normalizedVersion = version?.trim().replace(/^v/i, "");
+  if (normalizedVersion) {
+    return `https://github.com/${owner}/${repo}/releases/tag/v${encodeURIComponent(normalizedVersion)}`;
+  }
+  return `https://github.com/${owner}/${repo}/releases/latest`;
+}
+
+async function openExternalLinuxReleaseUpdate(
+  version: string | null | undefined,
+  reason: string,
+  downloadedPath?: string | null,
+): Promise<void> {
+  if (downloadedPath && existsSync(downloadedPath)) {
+    logger.info(
+      `[auto-update] linux non-appimage update (${reason}): reveal downloaded package path=${downloadedPath}`,
+    );
+    shell.showItemInFolder(downloadedPath);
+    return;
+  }
+  const releaseUrl = buildGithubReleaseTagUrl(version);
+  logger.info(
+    `[auto-update] linux non-appimage update (${reason}): open release page url=${releaseUrl}`,
+  );
+  await shell.openExternal(releaseUrl);
+}
 
 function isUpdateTargetLocked(): boolean {
   return quitAndInstallState !== "idle";
@@ -452,6 +518,26 @@ async function quitAndInstallUpdate(rejectUnavailable = false) {
     logger.info("[auto-update] quitAndInstall already in flight");
     return;
   }
+  if (shouldUseExternalReleaseUpdateOnLinux()) {
+    // Linux pacman / 非 AppImage 不关闭 Host/Agent、不调用 PacmanUpdater.quitAndInstall()，
+    // 改为打开 GitHub Release 页面或定位已下载包，避免 pkexec 失败或 pacman -Sy 风险。
+    const targetVersion =
+      readyUpdateVersion ??
+      (menuState.kind === "update-available" || menuState.kind === "update-downloaded"
+        ? menuState.version
+        : null);
+    const installerPath =
+      (autoUpdater as unknown as { readonly installerPath?: string | null }).installerPath ?? null;
+    try {
+      await openExternalLinuxReleaseUpdate(targetVersion, "quit-and-install", installerPath);
+    } catch (error) {
+      logger.warn("[auto-update] linux external release page open failed:", error);
+      if (rejectUnavailable) {
+        throw error;
+      }
+    }
+    return;
+  }
   if (
     menuState.kind === "update-downloaded" &&
     readyUpdateVersion &&
@@ -500,11 +586,22 @@ async function quitAndInstallUpdate(rejectUnavailable = false) {
       const installerPath = (autoUpdater as unknown as { readonly installerPath: string | null })
         .installerPath;
       if (!installerPath) throw new Error("Windows update installer is missing");
-      const verification = await verifyWindowsUpdateSignature(installerPath, {
-        allowUnsigned: ZCODE_UPDATE_ALLOW_UNSIGNED_WINDOWS,
-      });
-      logUnsignedWindowsUpdateAcceptance(verification, "install");
-      if (verification.failure) throw new Error(verification.failure);
+      if (
+        ZCODE_UPDATE_ALLOW_UNSIGNED_WINDOWS &&
+        installerPath === lastVerifiedUnsignedWindowsInstallerPath
+      ) {
+        // 修复原因：allowUnsigned 模式下同一文件已在下载阶段完成校验（且 latest.yml sha512 已校验），
+        // 安装阶段跳过重复启动 PowerShell，避免大文件在 Defender 扫描下二次耗时或误失败。
+        logger.info(
+          "[auto-update] skip duplicate unsigned Windows signature check at install (already verified at download)",
+        );
+      } else {
+        const verification = await verifyWindowsUpdateSignature(installerPath, {
+          allowUnsigned: ZCODE_UPDATE_ALLOW_UNSIGNED_WINDOWS,
+        });
+        logUnsignedWindowsUpdateAcceptance(verification, "install");
+        if (verification.failure) throw new Error(verification.failure);
+      }
     } catch (error) {
       quitAndInstallState = "idle";
       handleAutoUpdateFailure(error, "Windows update signature verification failed");
@@ -849,13 +946,16 @@ async function syncAutoUpdateCheckChannelFromSettings(
 }
 
 function logUnsignedWindowsUpdateAcceptance(
-  verification: { acceptedUnsigned: boolean; status: number },
+  verification: { acceptedUnsigned: boolean; status: number; fallbackReason?: string },
   stage: "download" | "install",
 ): void {
   if (!verification.acceptedUnsigned) return;
   // 只在放行时记录，失败分支由调用方抛错，避免同一原因重复写日志。
+  const fallbackSuffix = verification.fallbackReason
+    ? ` fallback=${verification.fallbackReason}`
+    : "";
   logger.warn(
-    `[auto-update] accept unsigned Windows update package at ${stage} (status=${verification.status}); manifest checksum is still enforced`,
+    `[auto-update] accept unsigned Windows update package at ${stage} (status=${verification.status}); manifest checksum is still enforced${fallbackSuffix}`,
   );
 }
 
@@ -1075,6 +1175,7 @@ function clearReadyUpdateState() {
   readyUpdateReleaseNotes = null;
   readyUpdateChannel = null;
   readyUpdateRestoredFromPendingReleaseNotes = false;
+  lastVerifiedUnsignedWindowsInstallerPath = null;
 }
 
 function clearPersistedPostUpdateReleaseNotesForVersion(version: string, reason: string) {
@@ -1417,6 +1518,21 @@ export function downloadAvailableUpdate(reason = "renderer") {
     return;
   }
 
+  if (shouldUseExternalReleaseUpdateOnLinux()) {
+    // 后台自动下载不得擅自弹出浏览器；仅在用户显式点击更新入口时打开 GitHub Release 页面。
+    if (reason === "auto-download") {
+      logger.info(
+        `[auto-update] skip background auto-download on linux non-appimage version=${menuState.version}`,
+      );
+      return;
+    }
+    void openExternalLinuxReleaseUpdate(menuState.version, reason).catch((error) => {
+      logger.warn("[auto-update] linux external release page open failed:", error);
+    });
+    return;
+  }
+
+  lastVerifiedUnsignedWindowsInstallerPath = null;
   downloadingUpdateVersion = menuState.version;
   downloadingUpdateReleaseNotes = menuState.releaseNotes ?? availableUpdateReleaseNotes;
   downloadingUpdateChannel = menuState.channel ?? availableUpdateChannel;
@@ -1760,6 +1876,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
   availableUpdateChannel = "stable";
   clearAvailableUpdateState();
   clearDownloadingUpdateState();
+  lastVerifiedUnsignedWindowsInstallerPath = null;
   applyDevAutoUpdateRuntimeOverrides();
 
   logger.info(`[auto-update] initializing, current version: ${getCurrentAppVersionForUpdate()}`);
@@ -1780,6 +1897,9 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
         allowUnsigned: ZCODE_UPDATE_ALLOW_UNSIGNED_WINDOWS,
       });
       logUnsignedWindowsUpdateAcceptance(verification, "download");
+      if (ZCODE_UPDATE_ALLOW_UNSIGNED_WINDOWS && verification.failure === null) {
+        lastVerifiedUnsignedWindowsInstallerPath = filePath;
+      }
       return verification.failure;
     };
   }
@@ -1898,9 +2018,10 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
 
       const autoDownload = await shouldAutoDownloadAndInstallUpdates(options.settingService);
       if (isUpdateTargetLocked()) return;
-      if (autoDownload) {
+      if (autoDownload && !shouldUseExternalReleaseUpdateOnLinux()) {
         // 功能原因：自动下载偏好属于 main 进程更新状态机，不能依赖 renderer 弹窗是否打开。
         // 检测到更新后复用手动下载入口，保持取消、缓存命中、失败恢复等行为完全一致。
+        // Linux pacman / 非 AppImage 由用户显式点击后打开 Release 页面，不在后台自动触发。
         downloadAvailableUpdate("auto-download");
         return;
       }

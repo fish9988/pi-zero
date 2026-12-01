@@ -3,7 +3,12 @@ import process from "node:process";
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveBuildTimeConfig } from "../../../scripts/build-time-config.mjs";
 import { resolveSpawnRuntimeOptions } from "../../../scripts/spawn-command.mjs";
+import {
+  isPreviewIdentityRequested,
+  resolveDesktopProductIdentity,
+} from "./desktop-product-identity.mjs";
 
 export function resolveDesktopBuildCwd() {
   // tsup / vite 配置里的入口路径都是相对 desktop 包根目录声明的。
@@ -42,11 +47,43 @@ export async function cleanDesktopProductionOutput({ cwd }) {
   );
 }
 
-export function createDesktopProductionBuildPlan({ cwd, baseEnv = process.env }) {
+export function resolveDesktopProductionBuildEnv(baseEnv = process.env) {
   const env = {
     ...baseEnv,
     NODE_ENV: "production",
   };
+  const isExplicitTest = env.ZCODE_ENV?.trim().toLowerCase() === "test";
+  const isExplicitPreview = isPreviewIdentityRequested(env);
+  // 修复原因：本地直接执行生产构建/打包时若未显式设置 ZCODE_ENV 或 ZCODE_AUTO_UPDATE，
+  // 会静默回落到 test（Preview 身份）并关闭自动更新。默认按 production + 开启自动更新构建，
+  // 仅当显式传入 ZCODE_ENV=test、ZCODE_PREVIEW_IDENTITY=1 或显式配置 ZCODE_AUTO_UPDATE 时保留原值。
+  if (!isExplicitTest && !isExplicitPreview) {
+    if (!env.ZCODE_ENV?.trim()) {
+      env.ZCODE_ENV = "production";
+    }
+    if (env.ZCODE_AUTO_UPDATE === undefined) {
+      env.ZCODE_AUTO_UPDATE = "1";
+    }
+  }
+  return env;
+}
+
+export async function formatDesktopProductionBuildSummary(env = process.env) {
+  const identity = resolveDesktopProductIdentity(env);
+  const buildTimeConfig = await resolveBuildTimeConfig(env);
+  const normalizedEnv =
+    env.ZCODE_ENV?.trim().toLowerCase() === "production" ? "production" : "test";
+  const repoSuffix =
+    buildTimeConfig.updateProvider === "github" &&
+    buildTimeConfig.updateGithubOwner &&
+    buildTimeConfig.updateGithubRepo
+      ? ` repo=${buildTimeConfig.updateGithubOwner}/${buildTimeConfig.updateGithubRepo}`
+      : "";
+  return `[build] env=${normalizedEnv} flavor=${identity.flavor} autoUpdate=${buildTimeConfig.autoUpdateEnabled ? "1" : "0"} updateProvider=${buildTimeConfig.updateProvider}${repoSuffix}`;
+}
+
+export function createDesktopProductionBuildPlan({ cwd, baseEnv = process.env }) {
+  const env = resolveDesktopProductionBuildEnv(baseEnv);
 
   return [
     {
@@ -91,9 +128,14 @@ function runCommandAsync(step) {
   });
 }
 
-export async function runDesktopProductionBuild({ cwd = resolveDesktopBuildCwd() } = {}) {
+export async function runDesktopProductionBuild({
+  cwd = resolveDesktopBuildCwd(),
+  baseEnv = process.env,
+} = {}) {
+  const resolvedEnv = resolveDesktopProductionBuildEnv(baseEnv);
+  console.log(await formatDesktopProductionBuildSummary(resolvedEnv));
   await cleanDesktopProductionOutput({ cwd });
-  for (const step of createDesktopProductionBuildPlan({ cwd })) {
+  for (const step of createDesktopProductionBuildPlan({ cwd, baseEnv: resolvedEnv })) {
     if (step.parallel) {
       // 之前串行跑 tsup 和 vite，但两者分别写 main/preload/host 与 renderer 目录。
       // 这里并行执行平台无关构建，缩短 CI 关键路径，同时保持各自 cwd/env 一致以兼容 macOS/Windows/Linux runner。

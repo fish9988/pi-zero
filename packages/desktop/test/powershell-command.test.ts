@@ -333,4 +333,69 @@ describe("更新包签名策略（fork 放行无签名）", () => {
       spy.mockRestore();
     }
   });
+
+  it("放行无签名模式下忽略产生合法 JSON 时的非致命 stderr 噪声", async () => {
+    const spy = mockSignatureQuery(
+      { status: STATUS_UNKNOWN_ERROR, subject: null },
+      { stderr: "#< CLIXML noisy progress warning" },
+    );
+    try {
+      await expect(
+        verifyWindowsUpdateSignature("C:\\example.exe", { allowUnsigned: true }),
+      ).resolves.toEqual({
+        failure: null,
+        acceptedUnsigned: true,
+        status: STATUS_UNKNOWN_ERROR,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("放行无签名模式下若存在非致命 stderr 但签名为 HashMismatch 仍必须拒绝", async () => {
+    const spy = mockSignatureQuery(
+      { status: STATUS_HASH_MISMATCH, subject: "CN=Tampered" },
+      { stderr: "#< CLIXML noisy warning" },
+    );
+    try {
+      const result = await verifyWindowsUpdateSignature("C:\\example.exe", {
+        allowUnsigned: true,
+      });
+      expect(result.failure).toBe("Windows update requires a valid Authenticode signature");
+      expect(result.acceptedUnsigned).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("放行无签名模式下 PowerShell 超时或异常时降级放行并记录原因（依赖 sha512 校验）", async () => {
+    const spy = mockSignatureQuery(
+      { status: STATUS_UNKNOWN_ERROR, subject: null },
+      { error: Object.assign(new Error("PowerShell timed out"), { killed: true }) },
+    );
+    try {
+      const result = await verifyWindowsUpdateSignature("C:\\example.exe", {
+        allowUnsigned: true,
+      });
+      expect(result.failure).toBeNull();
+      expect(result.acceptedUnsigned).toBe(true);
+      expect(result.fallbackReason).toContain("PowerShell timed out");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("默认严格模式下非致命 stderr 与 PowerShell 超时仍严格失败", async () => {
+    const spy = mockSignatureQuery(
+      { status: STATUS_VALID, subject: "CN=ZCode" },
+      { stderr: "unexpected stderr" },
+    );
+    try {
+      await expect(verifyWindowsUpdateSignature("C:\\example.exe")).rejects.toThrow(
+        "unexpected stderr",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

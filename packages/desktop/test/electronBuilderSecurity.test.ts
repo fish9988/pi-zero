@@ -258,4 +258,19 @@ it("files 规则裁剪已核实为构建期的依赖，且保留 @babel/runtime"
   expect(files.indexOf("node_modules/@babel/runtime/**")).toBeGreaterThan(
     files.indexOf("!node_modules/@babel/**"),
   );
+  // 裁剪类型声明与已由 Vite/tsup 打包的前端/商业/测试死包，缩小 app.asar。
+  for (const pattern of [
+    "!**/*.d.ts",
+    "!**/*.d.mts",
+    "!**/*.d.cts",
+    "!node_modules/echarts/**",
+    "!node_modules/mermaid/**",
+    "!node_modules/pdfjs-dist/**",
+    "!node_modules/lottie-web/**",
+    "!node_modules/@larksuiteoapi/**",
+    "!node_modules/playwright-core/**",
+    "!node_modules/msw/**",
+  ]) {
+    expect(files).toContain(pattern);
+  }
 });

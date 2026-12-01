@@ -82,9 +82,12 @@ export async function applyDesktopChromiumNetworkPolicies(
       name: "auto-updater",
       // 更新器使用独立 Session；只配置 defaultSession 会让设置页代理和 CA 对下载无效。
       // 从公开入口取得实际传输 Session，避免复制 electron-updater 内部的 partition 名称。
+      // 修复原因：Pi Zero 自动更新源为 GitHub Releases，若设置页代理留空时强制 direct，
+      // 会绕过 Windows 本机系统代理（如 Clash/Mihomo/v2rayN）导致更新检查与下载超时。
+      // 改为跟随 system 代理，用户显式填写 httpProxy 时仍优先走 fixed_servers。
       session: autoUpdater.netSession,
       allowInsecure: false,
-      fallbackProxyMode: "direct" as const,
+      fallbackProxyMode: "system" as const,
     },
     {
       name: "embedded-browser",

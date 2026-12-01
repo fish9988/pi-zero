@@ -51,7 +51,15 @@ export function createWindowsPowerShellSecurityArgs(script, values = []) {
   return createEncodedPowerShellArgs(`${WINDOWS_POWERSHELL_SECURITY_BOOTSTRAP}${script}`, values);
 }
 
-export async function readWindowsAuthenticodeSignature(filePath) {
+const DEFAULT_AUTHENTICODE_QUERY_TIMEOUT_MS = 30_000;
+const UNSIGNED_ALLOWED_AUTHENTICODE_QUERY_TIMEOUT_MS = 90_000;
+
+export async function readWindowsAuthenticodeSignature(filePath, options = {}) {
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_AUTHENTICODE_QUERY_TIMEOUT_MS;
+  const ignoreStderrWhenOutputValid = options.ignoreStderrWhenOutputValid === true;
   const pathLiteral = escapePowerShellLiteral(filePath);
   const outputDir = await mkdtemp(join(tmpdir(), "zcode-signature-"));
   try {
@@ -71,20 +79,27 @@ export async function readWindowsAuthenticodeSignature(filePath) {
       "}catch{Write-Error ('Windows Authenticode query failed: ' + $_.Exception.Message) -ErrorAction Continue;exit 27};",
     ].join("");
 
-    await new Promise((resolve, reject) => {
+    const stderrOutput = await new Promise((resolve, reject) => {
       childProcess.execFile(
         "powershell.exe",
         createEncodedPowerShellArgs(script),
-        { encoding: "utf8", timeout: 30_000, windowsHide: true },
+        { encoding: "utf8", timeout: timeoutMs, windowsHide: true },
         (error, _stdout, stderr) => {
           if (error) reject(error);
-          else if (stderr) reject(new Error(stderr));
-          else resolve();
+          else if (stderr && !ignoreStderrWhenOutputValid) reject(new Error(stderr));
+          else resolve(stderr ?? "");
         },
       );
     });
-    const output = await readFile(outputPath, "utf8");
-    return JSON.parse(output.replace(/^\uFEFF/u, "").trim());
+    try {
+      const output = await readFile(outputPath, "utf8");
+      return JSON.parse(output.replace(/^\uFEFF/u, "").trim());
+    } catch (parseError) {
+      if (stderrOutput) {
+        throw new Error(stderrOutput, { cause: parseError });
+      }
+      throw parseError;
+    }
   } finally {
     await rm(outputDir, { recursive: true, force: true });
   }
@@ -113,9 +128,37 @@ const WINDOWS_SIGNATURE_STATUS_UNKNOWN_ERROR = 1;
 const WINDOWS_SIGNATURE_STATUS_NOT_SIGNED = 2;
 
 export async function verifyWindowsUpdateSignature(filePath, options = {}) {
-  const signature = await readWindowsAuthenticodeSignature(filePath);
-  const hasSubject = typeof signature.subject === "string" && signature.subject.trim().length > 0;
   const allowUnsigned = options.allowUnsigned === true;
+  let signature;
+  try {
+    signature = await readWindowsAuthenticodeSignature(
+      filePath,
+      allowUnsigned
+        ? {
+            // 修复原因：GitHub Releases 无签名大体积 .exe 在 Windows Defender 实时扫描下
+            // 可能超过 30s，且部分机器的 PowerShell 环境会输出非致命 stderr 噪声。
+            // 仅在 allowUnsigned=true 时放宽超时并容忍已产出合法 JSON 的 stderr，避免误拦
+            // 已通过 latest.yml sha512 校验的合法更新包；严格模式行为保持不变。
+            timeoutMs: UNSIGNED_ALLOWED_AUTHENTICODE_QUERY_TIMEOUT_MS,
+            ignoreStderrWhenOutputValid: true,
+          }
+        : undefined,
+    );
+  } catch (error) {
+    if (allowUnsigned) {
+      // 修复原因：allowUnsigned=true 场景下安全底线是 HTTPS + latest.yml sha512 校验。
+      // 若 PowerShell 因杀软扫描超时或环境异常未能返回签名状态，不应阻断已通过哈希校验的升级；
+      // 保留 fallbackReason 供主进程记录告警日志。
+      return {
+        failure: null,
+        acceptedUnsigned: true,
+        status: WINDOWS_SIGNATURE_STATUS_UNKNOWN_ERROR,
+        fallbackReason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    throw error;
+  }
+  const hasSubject = typeof signature.subject === "string" && signature.subject.trim().length > 0;
 
   if (signature.status === 0 && hasSubject) {
     return { failure: null, acceptedUnsigned: false, status: signature.status };

@@ -14,6 +14,10 @@ import { pathToFileURL } from "node:url";
 import { collectRuntimeModuleClosureEntries } from "./runtime-dependency-closure.mjs";
 import { resolveDesktopProductIdentity } from "./desktop-product-identity.mjs";
 import {
+  formatDesktopProductionBuildSummary,
+  resolveDesktopProductionBuildEnv,
+} from "./run-production-build.mjs";
+import {
   findDesktopNativePackageViolations,
   parseAsarListWithPackState,
 } from "./desktop-native-package-policy.mjs";
@@ -44,7 +48,6 @@ const DEFAULT_TARGET_OS = "mac";
 const DEFAULT_TARGET_ARCH = "arm64";
 const desktopDistDir = process.env.ZCODE_DESKTOP_DIST_DIR || "dist";
 const desktopDistRoot = resolve(desktopRoot, desktopDistDir);
-const desktopProductIdentity = resolveDesktopProductIdentity(process.env);
 
 const osAliasMap = new Map([
   ["mac", "mac"],
@@ -200,10 +203,23 @@ export function createElectronBuilderBinariesMirrorEnv(mirror) {
   };
 }
 
-export function createBundleProcessEnvs({ os, arch, electronMirror, electronBuilderMirror }) {
+export function createBundleProcessEnvs({
+  os,
+  arch,
+  electronMirror,
+  electronBuilderMirror,
+  baseEnv = process.env,
+}) {
+  const resolvedProductionEnv = resolveDesktopProductionBuildEnv(baseEnv);
   const commonEnv = {
     ZCODE_TARGET_OS: os,
     ZCODE_TARGET_ARCH: arch,
+    ...(resolvedProductionEnv.ZCODE_ENV !== undefined
+      ? { ZCODE_ENV: resolvedProductionEnv.ZCODE_ENV }
+      : {}),
+    ...(resolvedProductionEnv.ZCODE_AUTO_UPDATE !== undefined
+      ? { ZCODE_AUTO_UPDATE: resolvedProductionEnv.ZCODE_AUTO_UPDATE }
+      : {}),
     ...createElectronRuntimeMirrorEnv(electronMirror),
   };
   const clearedElectronBuilderEnv = createElectronBuilderBinariesMirrorEnv("");
@@ -629,13 +645,14 @@ async function runElectronBuilderWithRetry(args, envPatch) {
   }
 }
 
-function resolveAppAsarPath(os, arch) {
+function resolveAppAsarPath(os, arch, env = process.env) {
+  const identity = resolveDesktopProductIdentity(env);
   if (os === "mac") {
     return resolve(
       desktopRoot,
       desktopDistDir,
       arch === "arm64" ? "mac-arm64" : "mac",
-      `${desktopProductIdentity.productName}.app`,
+      `${identity.productName}.app`,
       "Contents",
       "Resources",
       "app.asar",
@@ -665,8 +682,8 @@ function resolveAppAsarPath(os, arch) {
   throw new Error(`不支持的目标操作系统: ${os}`);
 }
 
-function verifyPackagedRuntimeDependencies(os, arch) {
-  const appAsarPath = resolveAppAsarPath(os, arch);
+function verifyPackagedRuntimeDependencies(os, arch, env = process.env) {
+  const appAsarPath = resolveAppAsarPath(os, arch, env);
   if (!existsSync(appAsarPath)) {
     throw new Error(`打包产物缺少 app.asar: ${appAsarPath}`);
   }
@@ -741,6 +758,8 @@ async function main() {
     "never",
   ];
 
+  const resolvedProductionEnv = resolveDesktopProductionBuildEnv(process.env);
+  console.log(await formatDesktopProductionBuildSummary(resolvedProductionEnv));
   console.log(`[bundle] target=${os}/${arch}`);
   console.log(`[bundle] skipPrepare=${skipPrepare} skipBuild=${skipBuild}`);
 
@@ -749,6 +768,7 @@ async function main() {
     arch,
     electronMirror: resolveElectronMirror(),
     electronBuilderMirror: resolveElectronBuilderBinariesMirror(),
+    baseEnv: resolvedProductionEnv,
   });
 
   if (dryRun) {
@@ -771,7 +791,7 @@ async function main() {
   await stampMacosUpdateManifests({ outputDir: desktopDistRoot, platform: os });
 
   runTimedSync("bundle:verify-runtime-dependencies", () =>
-    verifyPackagedRuntimeDependencies(os, arch),
+    verifyPackagedRuntimeDependencies(os, arch, resolvedProductionEnv),
   );
 
   const artifactPath = findBuiltArtifact(os, arch);
