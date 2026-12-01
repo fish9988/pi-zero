@@ -100,6 +100,8 @@ export class PiEventProjector {
   private readonly allRows: WireConversationRow[] = [];
   private readonly rowIndexById = new Map<number, number>();
   private readonly state: PiProjectorRuntimeState;
+  /** 延迟物化 snapshot.rows.window，避免每次高频 token row.delta 都执行全量 slice 拷贝。 */
+  private snapshotRowsDirty = false;
 
   constructor(input: {
     sessionId: string;
@@ -184,6 +186,22 @@ export class PiEventProjector {
   }
 
   getSnapshot(): ConversationSnapshot {
+    if (this.snapshotRowsDirty) {
+      const tailCap = PROTOCOL_V4_LIMITS.snapshotTailWindowRows;
+      const window =
+        this.allRows.length > tailCap
+          ? this.allRows.slice(this.allRows.length - tailCap)
+          : [...this.allRows];
+      this.state.snapshot = {
+        ...this.state.snapshot,
+        rows: {
+          window,
+          totalCount: this.allRows.length,
+          firstRowId: this.allRows[0]?.rowId ?? null,
+        },
+      };
+      this.snapshotRowsDirty = false;
+    }
     return this.state.snapshot;
   }
 
@@ -535,6 +553,7 @@ export class PiEventProjector {
       hydrated,
       newLogEpoch,
     );
+    this.snapshotRowsDirty = false;
   }
 
   /** 查找目标用户消息在所有真实用户消息中的 0-based 序号（用于精准定位 Pi `.jsonl` 中对应的 user entry）。 */
@@ -591,6 +610,7 @@ export class PiEventProjector {
       },
       newLogEpoch,
     );
+    this.snapshotRowsDirty = false;
   }
 
   applyRename(title: string): ProjectionCommit | null {
@@ -641,6 +661,7 @@ export class PiEventProjector {
     }
     this.state.nextRowId = rows.reduce((max, r) => Math.max(max, r.rowId), 0);
     this.state.snapshot = snapshot;
+    this.snapshotRowsDirty = false;
   }
 
   applyPiEvent(event: PiRpcEvent, nowMs: number): ProjectionCommit | null {
@@ -672,13 +693,18 @@ export class PiEventProjector {
     );
 
     let nextSnapshot = this.state.snapshot;
+    let rowsMutated = false;
     for (const delta of committedDeltas) {
       if (delta.op === "row.appended") {
         this.rowIndexById.set(delta.row.rowId, this.allRows.length);
         this.allRows.push(delta.row);
+        rowsMutated = true;
       } else if (delta.op === "row.upserted") {
         const idx = this.rowIndexById.get(delta.row.rowId);
-        if (idx !== undefined) this.allRows[idx] = delta.row;
+        if (idx !== undefined) {
+          this.allRows[idx] = delta.row;
+          rowsMutated = true;
+        }
       } else if (delta.op === "row.delta") {
         const idx = this.rowIndexById.get(delta.rowId);
         const target = idx === undefined ? undefined : this.allRows[idx];
@@ -688,8 +714,10 @@ export class PiEventProjector {
             (target.kind === "assistantText" || target.kind === "reasoning")
           ) {
             this.allRows[idx] = { ...target, text: target.text + delta.append };
+            rowsMutated = true;
           } else if (delta.path === "inputText" && target.kind === "toolCall") {
             this.allRows[idx] = { ...target, inputText: target.inputText + delta.append };
+            rowsMutated = true;
           }
         }
       } else if (delta.op === "state.updated") {
@@ -697,16 +725,13 @@ export class PiEventProjector {
       }
     }
 
-    const tailCap = PROTOCOL_V4_LIMITS.snapshotTailWindowRows;
-    const window =
-      this.allRows.length > tailCap
-        ? this.allRows.slice(this.allRows.length - tailCap)
-        : [...this.allRows];
+    if (rowsMutated) {
+      this.snapshotRowsDirty = true;
+    }
     this.state.snapshot = {
       ...nextSnapshot,
       seq: toSeq,
       revision: nextRevision,
-      rows: { window, totalCount: this.allRows.length, firstRowId: this.allRows[0]?.rowId ?? null },
     };
     return { fromSeq, toSeq, deltas: committedDeltas };
   }

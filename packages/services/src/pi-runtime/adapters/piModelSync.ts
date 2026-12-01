@@ -215,17 +215,22 @@ export interface HydratedPiClientState {
   readonly initialConfigPatch?: SessionConfigState | undefined;
 }
 
-/** 启动新 Pi 进程后拉取 `get_state` 与 `get_available_models`，回填目录与初始模型配置。 */
+/** 启动新 Pi 进程后拉取 `get_state`（目录冷启动时并行拉取 `get_available_models`），回填目录与初始模型配置。 */
 export async function hydratePiClientInitialState(
   client: PiRpcClient,
   catalog: PiModelCatalog,
   currentConfig: SessionConfigState,
 ): Promise<HydratedPiClientState> {
-  const [state, modelsResult] = await Promise.all([
-    client.getState(),
-    client.getAvailableModels().catch(() => ({ models: [] as PiModelInfo[] })),
-  ]);
-  const models = Array.isArray(modelsResult.models) ? modelsResult.models : [];
+  const catalogSnap = catalog.getSnapshot();
+  const isCatalogWarm = catalogSnap.available && catalogSnap.models.length > 0;
+  // 目录已温热时跳过阻塞的 get_available_models RPC，缩短冷启动/休眠唤醒的首字延迟。
+  const [state, modelsResult] = isCatalogWarm
+    ? [await client.getState(), null]
+    : await Promise.all([
+        client.getState(),
+        client.getAvailableModels().catch(() => ({ models: [] as PiModelInfo[] })),
+      ]);
+  const models = modelsResult && Array.isArray(modelsResult.models) ? modelsResult.models : [];
   if (models.length > 0) {
     catalog.seedFromLiveSession({
       models,

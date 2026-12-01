@@ -347,7 +347,21 @@ export function extractPartialPiToolArgs(
   }
 
   const partial: Record<string, unknown> = {};
-  for (const field of ["command", "description", "path", "file_path", "pattern", "glob", "query"]) {
+  // 补全 url/filePath/cmd/script/title 以便流式阶段即可在活动步骤头展示目标摘要。
+  for (const field of [
+    "command",
+    "cmd",
+    "script",
+    "description",
+    "path",
+    "file_path",
+    "filePath",
+    "pattern",
+    "glob",
+    "query",
+    "url",
+    "title",
+  ]) {
     const val = extractPartialJsonStringField(trimmed, field);
     if (val !== undefined && val.trim().length > 0) {
       partial[field] = val;

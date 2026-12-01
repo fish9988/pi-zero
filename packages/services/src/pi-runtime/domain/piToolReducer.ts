@@ -488,7 +488,7 @@ export function reduceToolExecutionEvent(
       }
       return;
     }
-    if (tracked.canonicalToolName !== "Bash") return;
+    // 允许 Bash 以及 MCP / Pi 自定义扩展工具在执行期间投影流式 outputPreview，避免长任务在结束前一直空白。
     const existingRow = state.getRowById(tracked.rowId);
     if (
       !existingRow ||
@@ -499,6 +499,13 @@ export function reduceToolExecutionEvent(
     }
     const preview = buildExecutionOutputPreview(extractPiToolResultText(event.partialResult));
     if (!preview) return;
+    if (
+      existingRow.status === "running" &&
+      existingRow.outputPreview?.text === preview.text &&
+      existingRow.outputPreview.totalBytes === preview.totalBytes
+    ) {
+      return;
+    }
     deltas.push({
       op: "row.upserted",
       row: {

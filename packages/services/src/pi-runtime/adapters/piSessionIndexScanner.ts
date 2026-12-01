@@ -225,44 +225,65 @@ export class PiSessionIndexScanner {
     for (const cachedPath of this.cache.keys()) {
       if (!seen.has(cachedPath)) this.cache.delete(cachedPath);
     }
-
-    const loaded = await mapWithConcurrency(files, SCAN_CONCURRENCY, (file) =>
-      this.loadFileRecord(file),
-    );
-    const bestBySessionId = new Map<string, PiDiskSessionRecord>();
-    for (const entry of loaded) {
-      if (!entry?.record) continue;
-      const summary: SessionSummary = {
-        ...entry.record.summaryTemplate,
-        workspaceId: workspaceIdForSummary,
-      };
-      const candidate: PiDiskSessionRecord = {
-        sessionId: entry.record.sessionId,
-        file: entry.record.file,
-        cwd: entry.record.cwd,
-        normalizedCwd: entry.record.normalizedCwd,
-        modifiedAt: entry.record.modifiedAt,
-        size: entry.record.size,
-        summary,
-      };
-      const prev = bestBySessionId.get(candidate.sessionId);
-      if (!prev || candidate.modifiedAt > prev.modifiedAt) {
-        bestBySessionId.set(candidate.sessionId, candidate);
-      }
-    }
-    return [...bestBySessionId.values()].sort(
-      (a, b) => b.summary.lastActivityAt - a.summary.lastActivityAt,
-    );
+    return this.scanFiles(files, workspaceIdForSummary);
   }
 
   async scanWorkspace(workspacePath: string, workspaceId: string): Promise<PiDiskSessionRecord[]> {
     const targetKey = normalizeWorkspacePathKey(workspacePath, this.platform);
     if (!targetKey) return [];
+    // 快路径：优先只扫描目标工作区对应的 bucket 目录与根目录直属文件，避免全盘 stat 其他项目桶。
+    const fast = await this.listWorkspaceFastPathFiles(workspacePath, targetKey);
+    if (fast.matchedBucketDirs.length > 0) {
+      const seen = new Set(fast.files);
+      const scannedDirs = new Set<string>([this.getSessionsRootDir(), ...fast.matchedBucketDirs]);
+      for (const cachedPath of this.cache.keys()) {
+        if (scannedDirs.has(path.dirname(cachedPath)) && !seen.has(cachedPath)) {
+          this.cache.delete(cachedPath);
+        }
+      }
+      const records = await this.scanFiles(fast.files, workspaceId);
+      return records.filter((item) => item.normalizedCwd === targetKey);
+    }
+    if (fast.files.length > 0) {
+      const directMatches = (await this.scanFiles(fast.files, workspaceId)).filter(
+        (item) => item.normalizedCwd === targetKey,
+      );
+      if (directMatches.length > 0) return directMatches;
+    }
+    // 仅当目标桶目录尚不存在（如历史手工改名桶或非标准目录）时才回退全量扫描。
     const all = await this.scanAll(workspaceId);
     return all.filter((item) => item.normalizedCwd === targetKey);
   }
 
-  async findBySessionId(sessionId: string, workspaceId = ""): Promise<PiDiskSessionRecord | null> {
+  async findBySessionId(
+    sessionId: string,
+    workspaceId = "",
+    workspacePath?: string,
+  ): Promise<PiDiskSessionRecord | null> {
+    // 1. 先命中已知路径缓存（仅 1 次 stat 校验）。
+    for (const [cachedFile, cachedEntry] of this.cache) {
+      if (cachedEntry.record?.sessionId !== sessionId) continue;
+      const fresh = await this.loadFileRecord(cachedFile);
+      if (fresh?.record?.sessionId === sessionId) {
+        return this.toDiskSessionRecord(fresh.record, workspaceId);
+      }
+    }
+    // 2. 已知工作区路径时优先走单工作区桶快路径，避免遍历无关工作区。
+    const hintedWorkspacePath =
+      workspacePath?.trim() || (workspaceId && path.isAbsolute(workspaceId) ? workspaceId : "");
+    if (hintedWorkspacePath) {
+      const targetKey = normalizeWorkspacePathKey(hintedWorkspacePath, this.platform);
+      if (targetKey) {
+        const fast = await this.listWorkspaceFastPathFiles(hintedWorkspacePath, targetKey);
+        if (fast.files.length > 0) {
+          const matched = (await this.scanFiles(fast.files, workspaceId)).find(
+            (item) => item.sessionId === sessionId,
+          );
+          if (matched) return matched;
+        }
+      }
+    }
+    // 3. 回退全量扫描，兜底非标准桶目录或跨工作区移动后的会话文件。
     const all = await this.scanAll(workspaceId);
     return all.find((item) => item.sessionId === sessionId) ?? null;
   }
@@ -273,7 +294,10 @@ export class PiSessionIndexScanner {
       if (info.size > MAX_FULL_SESSION_BYTES) return null;
       return await readFile(filePath, "utf8");
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (isMissing(error)) {
+        this.cache.delete(filePath);
+        return null;
+      }
       throw error;
     }
   }
@@ -374,6 +398,102 @@ export class PiSessionIndexScanner {
     this.cache.clear();
   }
 
+  private toDiskSessionRecord(
+    cachedRecord: NonNullable<FileCacheEntry["record"]>,
+    workspaceIdForSummary: string,
+  ): PiDiskSessionRecord {
+    const summary: SessionSummary = {
+      ...cachedRecord.summaryTemplate,
+      workspaceId: workspaceIdForSummary,
+    };
+    return {
+      sessionId: cachedRecord.sessionId,
+      file: cachedRecord.file,
+      cwd: cachedRecord.cwd,
+      normalizedCwd: cachedRecord.normalizedCwd,
+      modifiedAt: cachedRecord.modifiedAt,
+      size: cachedRecord.size,
+      summary,
+    };
+  }
+
+  private async scanFiles(
+    files: readonly string[],
+    workspaceIdForSummary: string,
+  ): Promise<PiDiskSessionRecord[]> {
+    const loaded = await mapWithConcurrency(files, SCAN_CONCURRENCY, (file) =>
+      this.loadFileRecord(file),
+    );
+    const bestBySessionId = new Map<string, PiDiskSessionRecord>();
+    for (const entry of loaded) {
+      if (!entry?.record) continue;
+      const candidate = this.toDiskSessionRecord(entry.record, workspaceIdForSummary);
+      const prev = bestBySessionId.get(candidate.sessionId);
+      if (!prev || candidate.modifiedAt > prev.modifiedAt) {
+        bestBySessionId.set(candidate.sessionId, candidate);
+      }
+    }
+    return [...bestBySessionId.values()].sort(
+      (a, b) => b.summary.lastActivityAt - a.summary.lastActivityAt,
+    );
+  }
+
+  private async listWorkspaceFastPathFiles(
+    workspacePath: string,
+    targetKey: string,
+  ): Promise<{ readonly files: string[]; readonly matchedBucketDirs: string[] }> {
+    const root = this.getSessionsRootDir();
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if (isMissing(error)) return { files: [], matchedBucketDirs: [] };
+      throw error;
+    }
+
+    const directFiles = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .map((entry) => path.join(root, entry.name));
+
+    const candidateNames = new Set<string>([
+      encodePiSessionBucketDir(workspacePath),
+      encodePiSessionBucketDir(targetKey),
+    ]);
+    const isCaseInsensitive = this.platform === "win32";
+    const normalizedCandidates = isCaseInsensitive
+      ? new Set([...candidateNames].map((name) => name.toLowerCase()))
+      : candidateNames;
+
+    const matchedBucketDirs = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          normalizedCandidates.has(isCaseInsensitive ? entry.name.toLowerCase() : entry.name),
+      )
+      .map((entry) => path.join(root, entry.name));
+
+    const nested = await mapWithConcurrency(matchedBucketDirs, SCAN_CONCURRENCY, async (dir) => {
+      try {
+        const children = await readdir(dir, { withFileTypes: true });
+        return children
+          .filter((child) => child.isFile() && child.name.endsWith(".jsonl"))
+          .map((child) => path.join(dir, child.name));
+      } catch (error) {
+        if (isMissing(error)) return [];
+        throw error;
+      }
+    });
+
+    const fileSet = new Set<string>([...directFiles, ...nested.flat()]);
+    // 保留此前全量扫描已发现且归属该工作区的非标准桶缓存文件。
+    for (const [cachedFile, entry] of this.cache) {
+      if (entry.record?.normalizedCwd === targetKey) {
+        fileSet.add(cachedFile);
+      }
+    }
+    return { files: [...fileSet], matchedBucketDirs };
+  }
+
   private async listJsonlFiles(): Promise<string[]> {
     const root = this.getSessionsRootDir();
     let entries;
@@ -410,7 +530,10 @@ export class PiSessionIndexScanner {
     try {
       info = await stat(file);
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (isMissing(error)) {
+        this.cache.delete(file);
+        return null;
+      }
       throw error;
     }
 
@@ -461,7 +584,10 @@ export class PiSessionIndexScanner {
       this.cache.set(file, entry);
       return entry;
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (isMissing(error)) {
+        this.cache.delete(file);
+        return null;
+      }
       if (isTransient(error)) return { mtimeMs: info.mtimeMs, size: info.size, record: null };
       throw error;
     }
