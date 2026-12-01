@@ -1,10 +1,12 @@
 import type { ChatViewSummaryPanelVariant } from "@/v4/legacyChatViewTypes.js";
 
 export const CONVERSATION_DRAFT_CONTENT_WIDTH_CLASS_NAME = "max-w-2xl";
+// 修复：与 ConversationTurnNavigator 的 @min-[640px]/conversation 可见断点对齐，
+// 确保 640px..863px（例如 1440px 屏幕展开右侧工作台）时内容列同样让出左侧导轨 6rem 边距。
 export const CONVERSATION_CONTENT_WITH_STATUS_PANEL_WIDTH_CLASS_NAME =
-  "w-full @min-[864px]/conversation:w-[calc(100%_-_6rem)] @min-[864px]/conversation:max-w-4xl @min-[1280px]/conversation:w-[calc(100%_-_24rem)] @min-[1280px]/conversation:max-w-6xl";
+  "w-full @min-[640px]/conversation:w-[calc(100%_-_6rem)] @min-[640px]/conversation:max-w-4xl @min-[1280px]/conversation:w-[calc(100%_-_24rem)] @min-[1280px]/conversation:max-w-6xl";
 export const CONVERSATION_CONTENT_WITHOUT_STATUS_PANEL_WIDTH_CLASS_NAME =
-  "w-full @min-[864px]/conversation:w-[calc(100%_-_6rem)] @min-[864px]/conversation:max-w-4xl @min-[1280px]/conversation:w-[calc(100%_-_24rem)] @min-[1280px]/conversation:max-w-6xl";
+  "w-full @min-[640px]/conversation:w-[calc(100%_-_6rem)] @min-[640px]/conversation:max-w-4xl @min-[1280px]/conversation:w-[calc(100%_-_24rem)] @min-[1280px]/conversation:max-w-6xl";
 
 export const CONVERSATION_STATUS_PANEL_INLINE_OFFSET_CLASS_NAME = "-translate-x-42";
 export const CONVERSATION_STATUS_PANEL_INLINE_OFFSET_PX = 168;
@@ -51,7 +53,5 @@ export function getConversationStatusPanelOffsetClassName(
   layout: "none" | "auto" | "inline",
 ): string | undefined {
   // 状态面板和会话宽布局统一在 1280px 启用，保证面板状态切换不改变响应分水岭。
-  return layout === "none"
-    ? undefined
-    : CONVERSATION_STATUS_PANEL_WIDE_OFFSET_CLASS_NAME;
+  return layout === "none" ? undefined : CONVERSATION_STATUS_PANEL_WIDE_OFFSET_CLASS_NAME;
 }
