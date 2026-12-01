@@ -53,6 +53,12 @@ import {
 } from "#src/pi-runtime/domain/piSubagentProjector.js";
 import { reducePiStreamEvent } from "#src/pi-runtime/domain/piStreamEventReducer.js";
 import {
+  buildBeginLocalBashTurnDeltas,
+  buildCompleteLocalBashTurnDeltas,
+  type BeginLocalBashTurnInput,
+  type CompleteLocalBashTurnInput,
+} from "#src/pi-runtime/domain/piInlineBash.js";
+import {
   applyHydratedReplacementToState,
   buildMarkTurnFilesRevertedDeltas,
   buildMarkTurnHasCheckpointDeltas,
@@ -363,6 +369,25 @@ export class PiEventProjector {
   completeHandledPrompt(nowMs: number): ProjectionCommit | null {
     if (!isSessionRunningPhase(this.state.snapshot.control.phase)) return null;
     return this.commitDeltas(buildTurnSettlementDeltas(this.state, nowMs, false, null), true);
+  }
+
+  beginLocalBashTurn(input: BeginLocalBashTurnInput): {
+    readonly turnId: string;
+    readonly toolRowId: number;
+    readonly toolCallId: string;
+    readonly commit: ProjectionCommit | null;
+  } {
+    const built = buildBeginLocalBashTurnDeltas(this.state, input);
+    return {
+      turnId: built.turnId,
+      toolRowId: built.toolRowId,
+      toolCallId: built.toolCallId,
+      commit: this.commitDeltas(built.deltas, true),
+    };
+  }
+
+  completeLocalBashTurn(input: CompleteLocalBashTurnInput): ProjectionCommit | null {
+    return this.commitDeltas(buildCompleteLocalBashTurnDeltas(this.state, input), true);
   }
 
   recordGuidedInput(input: RecordGuidedInputParams): ProjectionCommit | null {

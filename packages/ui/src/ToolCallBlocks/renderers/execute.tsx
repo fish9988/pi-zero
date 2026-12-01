@@ -267,13 +267,20 @@ function extractExecuteResultText(output: unknown): string | null {
 }
 
 export function ExecuteToolCallBlock(context: ToolCallBlockRenderContext) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
+  const isZh = locale.toLowerCase().startsWith("zh");
   const { toolCallNode, isRunning, statusLabel, errorText, isOfficeMode = false } = context;
   const { toolCall } = toolCallNode;
+  const inputRecord = isPlainRecord(toolCall.input) ? toolCall.input : null;
+  const excludeFromContext = inputRecord?.excludeFromContext === true;
+  const exitCode =
+    typeof inputRecord?.exitCode === "number" && Number.isFinite(inputRecord.exitCode)
+      ? Math.trunc(inputRecord.exitCode)
+      : undefined;
   // 摘要展示调用意图，详情仍从原始 input 读取命令，避免 description 替代真实执行内容。
   const description =
-    (toolCall.toolName ?? toolCall.kind) === "Bash" && isPlainRecord(toolCall.input)
-      ? readFirstStringField(toolCall.input, ["description"])
+    (toolCall.toolName ?? toolCall.kind) === "Bash" && inputRecord
+      ? readFirstStringField(inputRecord, ["description"])
       : undefined;
   const secondaryText = description ?? getExecuteSecondaryText(toolCall.input);
   const contentParts = getExecuteContentParts(toolCall.input);
@@ -294,11 +301,36 @@ export function ExecuteToolCallBlock(context: ToolCallBlockRenderContext) {
   }, [isRunning, toolCall.raw]);
   const failureVisibleText =
     toolCall.status === "failed" ? (errorText ?? resultText ?? undefined) : undefined;
+  const excludedBadgeLabel = isZh ? "不进上下文" : "Excluded from LLM";
   const secondaryTextNode = useMemo(
     // 收起态 command 属于摘要正文，使用 UI sans 与同一行文案保持一致；
     // 展开后的完整命令仍保留 font-mono，便于阅读和复制技术内容。
-    () => <code className="truncate font-sans text-foreground-subtlest">{secondaryText}</code>,
-    [secondaryText],
+    () => (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <code className="truncate font-sans text-foreground-subtlest">{secondaryText}</code>
+        {excludeFromContext ? (
+          <span
+            data-bash-excluded-from-llm="true"
+            className="shrink-0 rounded-full border border-border/80 bg-surface px-1.5 py-0.25 text-ui-xs font-medium text-foreground-subtle"
+          >
+            {excludedBadgeLabel}
+          </span>
+        ) : null}
+        {!isRunning && exitCode !== undefined ? (
+          <span
+            data-bash-exit-code={String(exitCode)}
+            className={
+              exitCode === 0
+                ? "shrink-0 rounded-full border border-border/70 bg-surface px-1.5 py-0.25 font-mono text-ui-xs text-foreground-subtle"
+                : "shrink-0 rounded-full border border-destructive/30 bg-destructive/10 px-1.5 py-0.25 font-mono text-ui-xs text-destructive"
+            }
+          >
+            {`exit ${exitCode}`}
+          </span>
+        ) : null}
+      </span>
+    ),
+    [excludeFromContext, excludedBadgeLabel, exitCode, isRunning, secondaryText],
   );
   const renderContent = useCallback(
     () => (
@@ -312,6 +344,26 @@ export function ExecuteToolCallBlock(context: ToolCallBlockRenderContext) {
               key={contentParts.executionCommand}
               command={contentParts.executionCommand}
             />
+            {excludeFromContext ? (
+              <span
+                data-bash-excluded-from-llm="true"
+                className="shrink-0 rounded-full border border-border/80 bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground-subtle"
+              >
+                {excludedBadgeLabel}
+              </span>
+            ) : null}
+            {!isRunning && exitCode !== undefined ? (
+              <span
+                data-bash-exit-code={String(exitCode)}
+                className={
+                  exitCode === 0
+                    ? "shrink-0 rounded-full border border-border/70 bg-surface px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+                    : "shrink-0 rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 font-mono text-ui-xs text-destructive"
+                }
+              >
+                {`exit ${exitCode}`}
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -336,6 +388,9 @@ export function ExecuteToolCallBlock(context: ToolCallBlockRenderContext) {
     [
       contentParts.executionCommand,
       context.isPermissionPreview,
+      excludeFromContext,
+      excludedBadgeLabel,
+      exitCode,
       failureVisibleText,
       intl,
       isRunning,

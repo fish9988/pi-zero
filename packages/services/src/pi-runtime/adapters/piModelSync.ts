@@ -431,7 +431,11 @@ export async function cancelClientInteractionsAndAbort(
   await client.abort().catch(() => {});
 }
 
-/** 查询当前工作区 Pi 动态注册的斜杠命令（优先复用活跃 client，否则起临时 `--no-session` 探针并在 finally 关闭）。 */
+/**
+ * 查询当前工作区活跃 Pi 客户端动态注册的斜杠命令。
+ * 严格零冷启动子进程：仅当工作区已有存活 `PiRpcClient` 时发 `get_commands`，
+ * 空闲/草稿态直接返回空数组，内置命令与磁盘 Skills/Prompts 由 `piResourcesStore` 零进程承接。
+ */
 export async function probeDynamicPiCommands(input: {
   liveClient?: PiRpcClient | null | undefined;
   cwd?: string | undefined;
@@ -439,27 +443,7 @@ export async function probeDynamicPiCommands(input: {
   platform?: NodeJS.Platform | undefined;
   managedRuntimeDir?: string | undefined;
 }) {
-  if (input.liveClient?.alive) {
-    const res = await input.liveClient.getCommands().catch(() => ({ commands: [] }));
-    return res.commands;
-  }
-  const launch = await discoverPi({
-    env: input.env,
-    platform: input.platform,
-    managedRuntimeDir: input.managedRuntimeDir,
-  });
-  if (!launch) return [];
-  const effectiveCwd = input.cwd && existsSync(input.cwd) ? input.cwd : tmpdir();
-  const client = await PiRpcClient.spawn({
-    launch,
-    cwd: effectiveCwd,
-    env: input.env,
-    noSession: true,
-  });
-  try {
-    const res = await client.getCommands();
-    return res.commands;
-  } finally {
-    await client.closeAndWait(1_500).catch(() => {});
-  }
+  if (!input.liveClient?.alive) return [];
+  const res = await input.liveClient.getCommands().catch(() => ({ commands: [] }));
+  return res.commands;
 }

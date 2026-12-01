@@ -19,11 +19,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChevronRightIcon, EyeIcon } from "lucide-react";
-import {
-  zcodeProviderRuntimeHeadersErrorCode,
-  type HighspeedMessageMeta,
-  type ZCodeApiRetryStatus,
-} from "@zcode/shared";
+import { type HighspeedMessageMeta, type ZCodeApiRetryStatus } from "@zcode/shared";
 import {
   TID_CHAT_ASSISTANT_HISTORY_CONTENT,
   TID_CHAT_ASSISTANT_HISTORY_TRIGGER,
@@ -126,6 +122,8 @@ interface ConversationTurnGroupProps {
   nowMs?: number;
   /** 仅由 Timeline 注入给当前 live turn；历史 turn 永远不携带运行时 retry。 */
   apiRetry?: ApiRetryState | null;
+  /** 取消当前自动退避重试（触发 v4 `stop` 命令 -> `client.abortRetry()`）。 */
+  onCancelRetry?: () => void;
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -146,8 +144,6 @@ interface OffPeakTurnCard {
   toolCallId: string;
   task: OffPeakCreateTaskSummary;
 }
-
-const MIN_VISIBLE_API_RETRY_ATTEMPT = 3;
 
 interface HighspeedOutputFooterProps {
   generatedLabel: string;
@@ -201,14 +197,13 @@ function HighspeedOutputFooter({
 
 function toRetryStatus(apiRetry: ApiRetryState): ZCodeApiRetryStatus {
   const attempt = Math.max(1, Math.floor(apiRetry.attempt));
-  // v4 maxAttempts 包含首次请求，而展示口径是重试次数；直接展示会把
-  // 默认 10 次重试写成 1/11。
-  const maxRetries = Math.max(Math.floor(apiRetry.maxAttempts) - 1, attempt);
+  // Pi auto_retry_start 的 maxAttempts 即最大重试次数（如 1/3），不再减一误导用户。
+  const maxRetries = Math.max(Math.floor(apiRetry.maxAttempts), attempt);
   return {
     kind: "api_retry",
     attempt,
     maxRetries,
-    retryDelayMs: 0,
+    retryDelayMs: Math.max(0, apiRetry.nextRetryAt - Date.now()),
     errorStatus: null,
     error: apiRetry.reasonCode,
   };
@@ -218,28 +213,28 @@ function TurnChatLoadingSlot({
   apiRetry,
   eligible,
   initialElapsedMs,
+  onCancelRetry,
 }: {
   apiRetry: ApiRetryState | null;
   eligible: boolean;
   initialElapsedMs: number;
+  onCancelRetry?: () => void;
 }) {
   const { intl, locale } = useZCodeIntl();
-  const retryStatus = useMemo(() => (apiRetry ? toRetryStatus(apiRetry) : null), [apiRetry]);
-  // 配置读取尚未发出模型请求，首次恢复就显示进度，避免用户误以为消息已发送。
-  // 其余前两次短暂恢复对用户等价于普通加载；保留 apiRetry 运行态，但只在
-  // 第三次重试开始后显示计数。必须在 retry/loading 分支前收敛，否则会留下空 slot，
-  // 而不是回退到 ChatLoading。
-  const visibleRetryStatus =
-    retryStatus &&
-    (apiRetry?.reasonCode === zcodeProviderRuntimeHeadersErrorCode.configNetwork ||
-      retryStatus.attempt >= MIN_VISIBLE_API_RETRY_ATTEMPT)
-      ? retryStatus
-      : null;
+  // Bugfix：取消此前 attempt >= 3 的前两次抑制，从第 1 次 auto_retry_start 起即刻展示
+  // 实时倒计时、脱敏原因与一键「取消重试」（走 v4 stop -> client.abortRetry()）。
+  const visibleRetryStatus = useMemo(() => (apiRetry ? toRetryStatus(apiRetry) : null), [apiRetry]);
   if (!visibleRetryStatus && !eligible) return null;
   return (
     <div data-zcode-chat-loading-slot="true" className="min-h-5">
       {visibleRetryStatus ? (
-        <ChatApiRetryStatus apiRetry={visibleRetryStatus} intl={intl} locale={locale} />
+        <ChatApiRetryStatus
+          apiRetry={visibleRetryStatus}
+          intl={intl}
+          locale={locale}
+          nextRetryAt={apiRetry?.nextRetryAt}
+          onCancelRetry={onCancelRetry}
+        />
       ) : (
         // running 是 ChatLoading 的权威事实；额外静默计时会让 projection
         // 更新反复重启可见性，并使 UI 晚于真实状态。
@@ -1103,6 +1098,7 @@ function ConversationWorkSegmentFlow({
 function ConversationTurnFlow({
   unit,
   apiRetry,
+  onCancelRetry,
   context,
   onFork,
   onRetry,
@@ -1117,6 +1113,7 @@ function ConversationTurnFlow({
 }: {
   unit: ConversationTurnRenderUnit;
   apiRetry: ApiRetryState | null;
+  onCancelRetry?: () => void;
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -1164,6 +1161,7 @@ function ConversationTurnFlow({
           apiRetry={apiRetry}
           eligible={showLoading}
           initialElapsedMs={unit.workStatus?.durationMs ?? 0}
+          onCancelRetry={onCancelRetry}
         />
       </div>
     );
@@ -1196,7 +1194,8 @@ function ConversationTurnFlow({
     workSegments.every(
       (segment) => segment.flowItems.length === 0 && segment.workStatus === undefined,
     ) &&
-    !showLoading
+    !showLoading &&
+    !apiRetry
   ) {
     return null;
   }
@@ -1249,6 +1248,7 @@ function ConversationTurnFlow({
         apiRetry={apiRetry}
         eligible={showLoading && !hasRunningProcessHeader}
         initialElapsedMs={unit.workStatus?.durationMs ?? 0}
+        onCancelRetry={onCancelRetry}
       />
     </div>
   );
@@ -1300,6 +1300,7 @@ function resolveWorkflowNotification(
 function ConversationBackgroundResultWork({
   unit,
   apiRetry,
+  onCancelRetry,
   context,
   onFork,
   onRetry,
@@ -1311,6 +1312,7 @@ function ConversationBackgroundResultWork({
 }: {
   unit: ConversationTurnRenderUnit;
   apiRetry: ApiRetryState | null;
+  onCancelRetry?: () => void;
   context: ConversationRowRenderContext;
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
@@ -1488,6 +1490,7 @@ function ConversationBackgroundResultWork({
         apiRetry={apiRetry}
         eligible={showLoading}
         initialElapsedMs={unit.workStatus?.durationMs ?? 0}
+        onCancelRetry={onCancelRetry}
       />
     </Collapsible>
   );
@@ -1497,6 +1500,7 @@ function ConversationTurnGroupImpl({
   unit,
   nowMs = Date.now(),
   apiRetry = null,
+  onCancelRetry,
   context,
   onFork,
   onRetry,
@@ -1798,6 +1802,7 @@ function ConversationTurnGroupImpl({
                 <ConversationBackgroundResultWork
                   unit={unit}
                   apiRetry={apiRetry}
+                  onCancelRetry={onCancelRetry}
                   context={assistantRowContext}
                   onFork={canForkLatestAssistant ? onFork : undefined}
                   onRetry={onRetry}
@@ -1816,6 +1821,7 @@ function ConversationTurnGroupImpl({
               <ConversationTurnFlow
                 unit={unit}
                 apiRetry={apiRetry}
+                onCancelRetry={onCancelRetry}
                 context={assistantRowContext}
                 onFork={canForkLatestAssistant ? onFork : undefined}
                 onRetry={onRetry}
@@ -1942,6 +1948,7 @@ function ConversationTurnGroupImpl({
           <ConversationTurnFlow
             unit={unit}
             apiRetry={apiRetry}
+            onCancelRetry={onCancelRetry}
             context={assistantRowContext}
             onEdit={onEdit}
             editWorkspaceRewindAvailability={editWorkspaceRewindAvailability}

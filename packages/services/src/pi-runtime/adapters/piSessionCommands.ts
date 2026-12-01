@@ -27,8 +27,10 @@ import {
   isSessionRunningPhase,
   isSessionTerminalPhase,
 } from "#src/pi-runtime/domain/piSnapshotFactory.js";
+import { parsePiInlineBashCommand } from "#src/pi-runtime/domain/piInlineBash.js";
 import type { ResolvedPiPromptPayload } from "#src/pi-runtime/adapters/piAttachmentStore.js";
 import { formatRedactedPiError } from "#src/pi-runtime/adapters/piDiscover.js";
+import { executePiInlineBashCommand } from "#src/pi-runtime/adapters/piInlineBashCommand.js";
 import type { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
 import {
   resolvePiModelTarget,
@@ -135,6 +137,25 @@ export async function dispatchPiSendText(
   const queue = snapshot.queue;
   const isHeld = isSessionTerminalPhase(phase) && queue.items.length > 0 && !queue.autoDrain;
 
+  const parsedInlineBash = parsePiInlineBashCommand(
+    payload.text,
+    payload.attachments,
+    payload.conversationQuotes,
+  );
+  if (parsedInlineBash && !isHeld) {
+    if (isSessionRunningPhase(phase)) {
+      return createCommandAck({
+        commandId: envelope.commandId,
+        status: "rejected",
+        revisionAtDecision: projector.getRevision(),
+        reasonCode: "guard.session.busy",
+        message:
+          "Cannot run local bash command while a turn is running; wait for completion or stop first.",
+      });
+    }
+    return executePiInlineBashCommand(host, envelope, payload, parsedInlineBash);
+  }
+
   if (isHeld) {
     if (!payload.heldQueueDisposition) {
       return createCommandAck({
@@ -185,6 +206,9 @@ export async function dispatchPiSendText(
       const liveClient = host.getLiveClient();
       if (liveClient) {
         await liveClient.clearQueue().catch(() => {});
+        // 同步尽力中止活跃本地 !cmd 子进程与自动退避重试定时器，避免 Stop/Esc 卡住。
+        await liveClient.abortBash?.().catch(() => {});
+        await liveClient.abortRetry?.().catch(() => {});
         await liveClient.abort().catch(() => {});
       }
       return host.startFreshTurn(
@@ -594,6 +618,9 @@ export async function dispatchPiAuxCommand(
           liveClient.sendExtensionUiResponse({ id, cancelled: true });
         }
         await liveClient.clearQueue().catch(() => {});
+        // 同步尽力中止活跃本地 !cmd 子进程与自动退避重试定时器，避免 Stop/Esc 卡住。
+        await liveClient.abortBash?.().catch(() => {});
+        await liveClient.abortRetry?.().catch(() => {});
         await liveClient.abort().catch(() => {});
         // 若此前停在扩展阻塞交互或未进入流式循环，abort 不会补发 agent_end；
         // 探查 Pi 实际流式态，已非 streaming 时立即收敛为 stopped，防止卡死在 running/stopping。

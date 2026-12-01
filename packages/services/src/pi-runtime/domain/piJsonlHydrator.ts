@@ -371,6 +371,9 @@ export function hydratePiJsonlSession(input: HydratePiJsonlSessionInput): Hydrat
       const outputText = typeof msg["output"] === "string" ? msg["output"] : "";
       const cancelled = msg["cancelled"] === true;
       const exitCode = typeof msg["exitCode"] === "number" ? msg["exitCode"] : 0;
+      const excludeFromContext = msg["excludeFromContext"] === true;
+      const fullOutputPath =
+        typeof msg["fullOutputPath"] === "string" ? msg["fullOutputPath"] : undefined;
       const isError = !cancelled && exitCode !== 0;
       const built = buildPiToolOutput({
         rawToolName: "bash",
@@ -378,11 +381,21 @@ export function hydratePiJsonlSession(input: HydratePiJsonlSessionInput): Hydrat
         rawArgs: { command },
         result: {
           content: [{ type: "text", text: outputText }],
-          details: { exitCode, truncated: msg["truncated"] === true },
+          details: {
+            exitCode,
+            truncated: msg["truncated"] === true,
+            ...(fullOutputPath ? { fullOutputPath } : {}),
+          },
         },
         isError,
       });
       const rowId = ++nextRowId;
+      const parsedInput: Record<string, unknown> = {
+        command,
+        localBash: true,
+        exitCode,
+        ...(excludeFromContext ? { excludeFromContext: true } : {}),
+      };
       const bashRow: ToolCallRow = {
         ...buildToolCallRow({
           rowId,
@@ -392,8 +405,8 @@ export function hydratePiJsonlSession(input: HydratePiJsonlSessionInput): Hydrat
           toolCallId: `bash_${rowId}`,
           toolName: "Bash",
           status: cancelled ? "cancelled" : isError ? "error" : "success",
-          inputText: JSON.stringify({ command }),
-          parsedInput: { command },
+          inputText: JSON.stringify(parsedInput),
+          parsedInput,
           startedAt: msgTs,
           endedAt: msgTs,
         }),

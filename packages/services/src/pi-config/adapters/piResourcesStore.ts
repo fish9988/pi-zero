@@ -318,3 +318,54 @@ export async function readPiResourcesSnapshot(
     enableSkillCommands,
   };
 }
+
+/**
+ * 直接从磁盘读取已启用的 Skills（`/skill:<name>`）与 Prompt 模板（`/<name>`）斜杠命令，
+ * 零子进程开销，用于空闲/草稿工作区替代冷启动 `pi --mode rpc --no-session`。
+ */
+export async function readPiDiskSlashCommandEntries(
+  agentDir: string,
+  workspacePath?: string | null,
+): Promise<
+  Array<{
+    readonly name: string;
+    readonly description?: string | undefined;
+    readonly source: "skill" | "prompt";
+  }>
+> {
+  const [globalSettings, projectSettings, skills, prompts] = await Promise.all([
+    readPiJsonObject(resolvePiSettingsFilePath(agentDir, "global"), false),
+    workspacePath?.trim()
+      ? readPiJsonObject(resolvePiSettingsFilePath(agentDir, "project", workspacePath), false)
+      : Promise.resolve(null),
+    listPiSkills(agentDir, workspacePath),
+    listPiPromptTemplates(agentDir, workspacePath),
+  ]);
+  const rawSkillCmds =
+    projectSettings?.data["enableSkillCommands"] ?? globalSettings.data["enableSkillCommands"];
+  const enableSkillCommands = typeof rawSkillCmds === "boolean" ? rawSkillCmds : true;
+
+  const entries: Array<{
+    readonly name: string;
+    readonly description?: string | undefined;
+    readonly source: "skill" | "prompt";
+  }> = [];
+  if (enableSkillCommands) {
+    for (const skill of skills) {
+      if (!skill.enabled) continue;
+      entries.push({
+        name: `skill:${skill.name}`,
+        description: skill.description || undefined,
+        source: "skill",
+      });
+    }
+  }
+  for (const prompt of prompts) {
+    entries.push({
+      name: prompt.name,
+      description: prompt.description || undefined,
+      source: "prompt",
+    });
+  }
+  return entries;
+}

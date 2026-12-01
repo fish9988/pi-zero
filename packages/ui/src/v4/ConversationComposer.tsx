@@ -76,6 +76,7 @@ import {
   InfoIcon,
   RotateCcwIcon,
   SquareIcon,
+  TerminalIcon,
   XIcon,
 } from "lucide-react";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
@@ -378,6 +379,16 @@ function arePromptHistoryEntriesEqual(left: readonly string[], right: readonly s
   return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
+type ComposerInlineBashMode = "context" | "excluded" | null;
+
+function detectComposerInlineBashMode(text: string): ComposerInlineBashMode {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("!") || trimmed.startsWith("!!!")) return null;
+  if (/^!\[[^\]]*\]\(/.test(trimmed)) return null;
+  if (trimmed.includes("```") || /[\r\n]/.test(trimmed)) return null;
+  return trimmed.startsWith("!!") ? "excluded" : "context";
+}
+
 export interface ConversationComposerProps {
   snapshot: ConversationSnapshot | null;
   /** 真实命令已发出、权威输入投影尚未接管；直接消费 projection store，不另存展示状态。 */
@@ -670,6 +681,8 @@ function ConversationComposerImpl({
   const configPickerScopeKey = `${workspaceKey}\0${draftScopeId}`;
   const [reloadText, setReloadText] = useState(false);
   const reloadTextRef = useRef(false);
+  const [inlineBashMode, setInlineBashMode] = useState<ComposerInlineBashMode>(null);
+  const inlineBashModeRef = useRef<ComposerInlineBashMode>(null);
   const [textPresence, setTextPresence] = useState({ raw: false, trimmed: false });
   const textPresenceRef = useRef(textPresence);
   textPresenceRef.current = textPresence;
@@ -799,6 +812,11 @@ function ConversationComposerImpl({
       if (reloadTextRef.current !== reload) {
         reloadTextRef.current = reload;
         setReloadText(reload);
+      }
+      const nextInlineBashMode = detectComposerInlineBashMode(next);
+      if (inlineBashModeRef.current !== nextInlineBashMode) {
+        inlineBashModeRef.current = nextInlineBashMode;
+        setInlineBashMode(nextInlineBashMode);
       }
       contentRevisionRef.current += 1;
       advanceComposerDraftRevision(workspacePath, workspaceIdentity);
@@ -2823,6 +2841,9 @@ function ConversationComposerImpl({
   const workspaceHookAdmission = snapshot?.workspaceHookAdmission;
   const workspaceMcpAdmission = snapshot?.workspaceMcpAdmission;
   const backgroundWorks = snapshot?.backgroundWorks;
+  const isZhLocale = locale.toLowerCase().startsWith("zh");
+  const activeInlineBashMode =
+    hasAttachments || hasConversationSelectionReferences ? null : inlineBashMode;
   const leadingActionsNode = useMemo(
     () => (
       <>
@@ -2836,6 +2857,29 @@ function ConversationComposerImpl({
           onConfigPickerOpenChange={handleConfigPickerOpenChange}
           onSwitchMode={onSwitchMode}
         />
+        {activeInlineBashMode ? (
+          <span
+            data-testid="v4-composer-inline-bash-pill"
+            data-inline-bash-mode={activeInlineBashMode}
+            className={cn(
+              "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-ui-xs font-medium",
+              activeInlineBashMode === "excluded"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+            )}
+          >
+            <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {activeInlineBashMode === "excluded"
+                ? isZhLocale
+                  ? "!! 本地命令 · 零 Token 不进上下文"
+                  : "!! Local command · Zero-token, excluded from LLM"
+                : isZhLocale
+                  ? "! 本地命令 · 结果进上下文"
+                  : "! Local command · Output joins LLM context"}
+            </span>
+          </span>
+        ) : null}
         {sessionId && workspaceHookAdmission ? (
           <WorkspaceHookPendingIndicator
             key={JSON.stringify([sessionId, workspaceHookAdmission.bundleDigest])}
@@ -2869,10 +2913,12 @@ function ConversationComposerImpl({
     ),
     [
       activeConfigPicker,
+      activeInlineBashMode,
       disabled,
       runtimeBlocked,
       draftConfig,
       handleConfigPickerOpenChange,
+      isZhLocale,
       backgroundWorkOpenTarget,
       onOpenRunningBackgroundWorks,
       onSwitchMode,

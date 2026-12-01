@@ -2,6 +2,7 @@
  * Pi RPC 流式事件归约函数（domain 层，纯 TypeScript，无 IO/计时器）。
  * 负责将 message_* / compaction_* / auto_retry_* / agent_* 归约为 ConversationDelta 列表。
  */
+import { redactAgentDiagnosticSecrets } from "@zcode/shared/agent-crash-diagnostic";
 import type { ConversationDelta } from "@zcode/shared/zcode-protocol-v4";
 import type { PiRpcEvent } from "#src/pi-runtime/domain/piRpcTypes.js";
 import { mapPiExtensionUiRequestToInteraction } from "#src/pi-runtime/domain/piExtensionUiBridge.js";
@@ -413,7 +414,9 @@ export function reducePiStreamEvent(
                   attempt: event.attempt,
                   maxAttempts: event.maxAttempts,
                   nextRetryAt: nowMs + Math.max(0, event.delayMs),
-                  reasonCode: event.errorMessage || "api_retry",
+                  reasonCode: event.errorMessage
+                    ? redactAgentDiagnosticSecrets(event.errorMessage)
+                    : "api_retry",
                 },
               }),
             },

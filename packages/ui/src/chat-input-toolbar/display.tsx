@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- 工具展示 */
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useState,
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
@@ -43,10 +45,7 @@ import {
   ShieldCheckIcon,
   type LucideIcon,
 } from "lucide-react";
-import {
-  ZCODE_MODE_OPTION_DESCRIPTION_IDS,
-  ZCODE_MODE_OPTION_LABEL_IDS,
-} from "./display-help.js";
+import { ZCODE_MODE_OPTION_DESCRIPTION_IDS, ZCODE_MODE_OPTION_LABEL_IDS } from "./display-help.js";
 import { RollingToolbarLabel } from "@/chat-input-toolbar/RollingToolbarLabel.js";
 
 export {
@@ -56,17 +55,12 @@ export {
 } from "@/chat-input-toolbar/contextUsage.js";
 
 type ConfigSelectTriggerSize = ComponentProps<typeof SelectTrigger>["size"];
-type ConfigSelectTriggerVariant = ComponentProps<
-  typeof SelectTrigger
->["variant"];
+type ConfigSelectTriggerVariant = ComponentProps<typeof SelectTrigger>["variant"];
 
 /** Radix Select 在受控值与子项注册竞争时可能发出空值等未渲染值；直接上抛会把
  * 系统事件误当成用户选择（如 Automations 编辑页仅打开详情就被标记未保存修改）。
  * 用户只能点到已渲染的 option，值域外的选择回调一律丢弃。 */
-export function isConfigSelectValueInOptions(
-  option: ZCodeConfigOption,
-  value: string,
-): boolean {
+export function isConfigSelectValueInOptions(option: ZCodeConfigOption, value: string): boolean {
   return option.options?.some((entry) => String(entry.value) === value) ?? false;
 }
 
@@ -79,9 +73,7 @@ const HIGH_PERMISSION_MODE_VALUES = new Set([
   "yolo",
 ]);
 
-function getConfigSelectTriggerTestId(
-  option: ZCodeConfigOption,
-): string | undefined {
+function getConfigSelectTriggerTestId(option: ZCodeConfigOption): string | undefined {
   if (option.category === "thought_level") {
     return TID_CHAT_THOUGHT_LEVEL_SELECT_TRIGGER;
   }
@@ -107,11 +99,7 @@ function getConfigSelectItemTestId(
   return undefined;
 }
 
-export function buildModelSearchText({
-  itemName,
-}: {
-  itemName: string;
-}): string {
+export function buildModelSearchText({ itemName }: { itemName: string }): string {
   // Bugfix: 需求要求模型搜索仅匹配“展示名”，不能再命中分组名/模型值。
   // 这里统一只返回展示名，保证搜索范围收敛且稳定。
   return itemName.trim();
@@ -127,29 +115,115 @@ export function matchesModelDisplayNameSearch(
   }
 
   // Bugfix: 统一用大小写不敏感匹配，避免用户输入大小写与展示名不一致时搜不到。
-  return modelDisplayName
-    .trim()
-    .toLocaleLowerCase()
-    .includes(normalizedSearchText);
+  return modelDisplayName.trim().toLocaleLowerCase().includes(normalizedSearchText);
+}
+
+function sanitizeRetryReasonSecrets(raw: string): string {
+  return raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, "Bearer ***")
+    .replace(/\b(?:sk|pk|ghp|gho|xox[baprs])-[A-Za-z0-9_-]{8,}\b/gi, "***")
+    .replace(/\b(?:api[_-]?key|token|secret|authorization)\s*[:=]\s*\S+/gi, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatRedactedApiRetryReason(
+  reasonCode: string | null | undefined,
+  errorStatus: number | null | undefined,
+  isZh: boolean,
+): string | null {
+  if (reasonCode === zcodeProviderRuntimeHeadersErrorCode.configNetwork) return null;
+  const cleaned = reasonCode ? sanitizeRetryReasonSecrets(reasonCode) : "";
+  const lower = cleaned.toLowerCase();
+  const statusMatch = /\b(401|403|408|429|500|502|503|504|529)\b/.exec(cleaned);
+  const status = errorStatus ?? (statusMatch ? Number(statusMatch[1]) : null);
+
+  if (
+    status === 429 ||
+    lower.includes("rate limit") ||
+    lower.includes("rate_limit") ||
+    lower.includes("too many requests") ||
+    lower.includes("quota")
+  ) {
+    return isZh ? "HTTP 429 限流" : "HTTP 429 Rate Limited";
+  }
+  if (status === 529 || lower.includes("overloaded")) {
+    return isZh ? "HTTP 529 服务过载" : "HTTP 529 Overloaded";
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes("unauthorized") ||
+    lower.includes("forbidden")
+  ) {
+    return isZh ? `HTTP ${status ?? 401} 鉴权异常` : `HTTP ${status ?? 401} Auth Error`;
+  }
+  if (
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    lower.includes("bad gateway") ||
+    lower.includes("service unavailable") ||
+    lower.includes("gateway timeout")
+  ) {
+    return isZh
+      ? `HTTP ${status ?? 503} 服务暂时不可用`
+      : `HTTP ${status ?? 503} Server Unavailable`;
+  }
+  if (
+    status === 408 ||
+    lower.includes("econnreset") ||
+    lower.includes("etimedout") ||
+    lower.includes("enotfound") ||
+    lower.includes("econnrefused") ||
+    lower.includes("fetch failed") ||
+    lower.includes("socket hang up") ||
+    lower.includes("network") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout")
+  ) {
+    return isZh ? "网络异常" : "Network Error";
+  }
+  if (!cleaned || lower === "api_retry") return null;
+  return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned;
 }
 
 export function ChatApiRetryStatus({
   apiRetry,
   intl,
   locale,
+  nextRetryAt,
+  onCancelRetry,
 }: {
   apiRetry: ZCodeApiRetryStatus | null;
   intl: ReturnType<typeof useZCodeIntl>["intl"];
   locale: string;
+  nextRetryAt?: number | null;
+  onCancelRetry?: () => void;
 }) {
+  const isZh = locale.toLowerCase().startsWith("zh");
+  const targetRetryAt =
+    typeof nextRetryAt === "number" && Number.isFinite(nextRetryAt) ? nextRetryAt : null;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!apiRetry || targetRetryAt === null) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= targetRetryAt) {
+        window.clearInterval(timer);
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [apiRetry, targetRetryAt]);
+
   const retryLabel = useMemo(() => {
     if (!apiRetry) {
       return null;
     }
-
-    // 当前 ZCode Agent 只会推送某一刻的 retryDelayMs 快照，不会每秒递减。
-    // 继续把这个值渲染成“X 秒后继续”会给用户造成倒计时在卡住的错觉。
-    // 这里先收敛成稳定的重试状态文案，只展示第几次重试。
     const formatter = new Intl.NumberFormat(locale);
     return intl.formatMessage(
       {
@@ -165,18 +239,36 @@ export function ChatApiRetryStatus({
     );
   }, [apiRetry, intl, locale]);
 
+  const reasonLabel = useMemo(
+    () =>
+      apiRetry ? formatRedactedApiRetryReason(apiRetry.error, apiRetry.errorStatus, isZh) : null,
+    [apiRetry, isZh],
+  );
+
   if (!apiRetry || !retryLabel) {
     return null;
   }
 
-  const retryTitle =
-    apiRetry.errorStatus == null
-      ? retryLabel
-      : `${retryLabel} · HTTP ${apiRetry.errorStatus}`;
+  const remainingSec =
+    targetRetryAt !== null ? Math.max(0, Math.ceil((targetRetryAt - nowMs) / 1000)) : null;
+  const countdownText =
+    remainingSec !== null
+      ? remainingSec > 0
+        ? isZh
+          ? `${remainingSec}s 后重试`
+          : `in ${remainingSec}s`
+        : isZh
+          ? "正在重试..."
+          : "retrying..."
+      : null;
+
+  const titleParts = [retryLabel, reasonLabel, countdownText].filter(Boolean);
+  const retryTitle = titleParts.join(" · ");
 
   return (
     <span
-      className="inline-flex h-7 items-center whitespace-nowrap px-1 text-ui-base"
+      data-testid="v4-api-retry-status"
+      className="inline-flex min-h-7 flex-wrap items-center gap-2 px-1 text-ui-base"
       title={retryTitle}
     >
       {/* 样式修复原因：Retry 需要保留 ToolCall/Thinking 的字号、扫光节奏和低透明度移动低谷，
@@ -184,6 +276,32 @@ export function ChatApiRetryStatus({
       <span className="animated-gradient-text animated-gradient-text-subtle font-medium">
         {retryLabel}
       </span>
+      {countdownText ? (
+        <span
+          data-testid="v4-api-retry-countdown"
+          className="font-mono text-ui-xs text-foreground-subtle tabular-nums"
+        >
+          {countdownText}
+        </span>
+      ) : null}
+      {reasonLabel ? (
+        <span
+          data-testid="v4-api-retry-reason"
+          className="rounded-full border border-border/80 bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+        >
+          {reasonLabel}
+        </span>
+      ) : null}
+      {onCancelRetry ? (
+        <button
+          type="button"
+          data-testid="v4-cancel-api-retry"
+          onClick={onCancelRetry}
+          className="inline-flex h-6 cursor-pointer items-center rounded-md border border-border bg-surface px-2 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        >
+          {isZh ? "取消重试" : "Cancel Retry"}
+        </button>
+      ) : null}
     </span>
   );
 }
@@ -246,10 +364,7 @@ export function getConfigOptionEntryDescription(
     return entry.description;
   }
 
-  const descriptionMessageId = getModeOptionDescriptionMessageId(
-    provider,
-    entry,
-  );
+  const descriptionMessageId = getModeOptionDescriptionMessageId(provider, entry);
   if (descriptionMessageId) {
     return intl.formatMessage({ id: descriptionMessageId });
   }
@@ -267,10 +382,8 @@ export function resolveModeOptionIcon(value: unknown): LucideIcon {
   }
 
   // Bugfix: build 会被本地化成“默认模式”，和 default 一样应使用常规确认图标。
-  if (typeof value === "string" && /^(default|build)$/i.test(value))
-    return HandIcon;
-  if (typeof value === "string" && value.toLocaleLowerCase() === "plan")
-    return NotepadText;
+  if (typeof value === "string" && /^(default|build)$/i.test(value)) return HandIcon;
+  if (typeof value === "string" && value.toLocaleLowerCase() === "plan") return NotepadText;
 
   if (
     typeof value === "string" &&
@@ -325,32 +438,27 @@ export function ConfigSelect({
   // 本组件这次渲染执行的 hook 数量和上次不一致，React 会抛
   // "Rendered fewer hooks than expected" 导致工具栏区域崩溃。
   // 修复方式：early return 下移到所有 hook 之后，保证 hook 调用顺序稳定。
-  const handleContentKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.key !== "Tab") {
-        return;
-      }
+  const handleContentKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") {
+      return;
+    }
 
-      const highlightedItem =
-        event.currentTarget.querySelector<HTMLElement>(
-          '[data-slot="select-item"][data-highlighted]',
-        ) ??
-        event.currentTarget.querySelector<HTMLElement>(
-          '[data-slot="select-item"][data-state="checked"]',
-        ) ??
-        event.currentTarget.querySelector<HTMLElement>(
-          '[data-slot="select-item"]',
-        );
+    const highlightedItem =
+      event.currentTarget.querySelector<HTMLElement>(
+        '[data-slot="select-item"][data-highlighted]',
+      ) ??
+      event.currentTarget.querySelector<HTMLElement>(
+        '[data-slot="select-item"][data-state="checked"]',
+      ) ??
+      event.currentTarget.querySelector<HTMLElement>('[data-slot="select-item"]');
 
     if (!highlightedItem) {
       return;
     }
 
-      event.preventDefault();
-      highlightedItem.click();
-    },
-    [],
-  );
+    event.preventDefault();
+    highlightedItem.click();
+  }, []);
 
   // early return 必须在所有 hook 之后（见上方注释说明的崩溃原因）
   if (option.type !== "select" || !option.options?.length) {
@@ -360,12 +468,9 @@ export function ConfigSelect({
   const shouldUseToolbarFloatingSelect =
     option.category === "mode" || option.category === "thought_level";
   const shouldShowHighPermissionModeIcon =
-    option.category === "mode" &&
-    isHighPermissionModeValue(option.currentValue);
+    option.category === "mode" && isHighPermissionModeValue(option.currentValue);
   const ResolvedLeadingIcon =
-    option.category === "mode"
-      ? resolveModeOptionIcon(option.currentValue)
-      : LeadingIcon;
+    option.category === "mode" ? resolveModeOptionIcon(option.currentValue) : LeadingIcon;
   const resolvedTriggerClassName = cn(
     triggerClassName,
     shouldShowHighPermissionModeIcon &&
@@ -396,18 +501,16 @@ export function ConfigSelect({
       }
     : undefined;
   const triggerTestId = getConfigSelectTriggerTestId(option);
-  const currentEntry = option.options.find(
-    (entry) => entry.value === option.currentValue,
-  );
+  const currentEntry = option.options.find((entry) => entry.value === option.currentValue);
   const currentValueLabel = currentEntry
     ? getConfigOptionEntryLabel(intl, provider, option, currentEntry)
     : option.category === "mode"
-      // 隐藏旧模式候选不应丢失其回显文案；只翻译当前值，不把它补回可选列表。
-      ? getModeOptionDisplayLabel(intl, provider, {
+      ? // 隐藏旧模式候选不应丢失其回显文案；只翻译当前值，不把它补回可选列表。
+        getModeOptionDisplayLabel(intl, provider, {
           value: String(option.currentValue ?? ""),
           name: String(option.currentValue ?? ""),
         })
-    : String(option.currentValue ?? "");
+      : String(option.currentValue ?? "");
   const thoughtLevelTextClassName =
     option.category === "thought_level" ? "first-letter:uppercase" : undefined;
 
@@ -429,11 +532,7 @@ export function ConfigSelect({
       }}
       disabled={disabled}
     >
-      <ControlHintTooltip
-        title={tooltipTitle}
-        shortcut={shortcutLabel}
-        triggerRef={triggerRef}
-      >
+      <ControlHintTooltip title={tooltipTitle} shortcut={shortcutLabel} triggerRef={triggerRef}>
         <SelectTrigger
           variant={triggerVariant}
           size={triggerSize}
@@ -459,9 +558,7 @@ export function ConfigSelect({
               <RollingToolbarLabel label={currentValueLabel} />
             ) : (
               <SelectValue>
-                <span className={thoughtLevelTextClassName}>
-                  {currentValueLabel}
-                </span>
+                <span className={thoughtLevelTextClassName}>{currentValueLabel}</span>
               </SelectValue>
             )}
           </span>
@@ -486,8 +583,7 @@ export function ConfigSelect({
             return;
           }
           // Bugfix: ConfigSelect 被 Bot 弹窗复用时，关闭菜单不能强制抢焦点到聊天输入框。
-          const input =
-            document.querySelector<HTMLElement>(restoreFocusSelector);
+          const input = document.querySelector<HTMLElement>(restoreFocusSelector);
           logger.debug("[ConfigSelect] picker focus handoff", {
             category: option.category,
             restoreFocusSelector,
@@ -499,12 +595,7 @@ export function ConfigSelect({
         {option.category === "mode"
           ? option.options.map((entry) => {
               const ModeIcon = resolveModeOptionIcon(entry.value);
-              const optionLabel = getConfigOptionEntryLabel(
-                intl,
-                provider,
-                option,
-                entry,
-              );
+              const optionLabel = getConfigOptionEntryLabel(intl, provider, option, entry);
               const optionDescription = getConfigOptionEntryDescription(
                 intl,
                 provider,

@@ -7128,6 +7128,11 @@ export function SessionPane({
                     rows={timelineRows?.window ?? []}
                     pendingGuides={timelineSnapshot ? pendingGuideProjection?.pendingGuides : []}
                     apiRetry={timelineSnapshot?.control.apiRetry ?? null}
+                    onCancelRetry={
+                      !readOnly && timelineSnapshot?.control.canStop
+                        ? handleStopFromButton
+                        : undefined
+                    }
                     totalCount={timelineRows?.totalCount ?? 0}
                     sessionKey={sessionId ?? "draft"}
                     scrollMemoryKey={timelineScrollMemoryKey}

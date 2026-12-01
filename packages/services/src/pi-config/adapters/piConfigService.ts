@@ -32,6 +32,7 @@ import {
   deletePiPromptTemplate,
   deletePiSkillFolder,
   importPiSkillFolder,
+  readPiDiskSlashCommandEntries,
   readPiResourcesSnapshot,
   runPiPackageAction,
   savePiMcpServer,
@@ -58,7 +59,8 @@ import {
   writePiModelDefaults,
 } from "./piSettingsStore.js";
 
-const SLASH_CACHE_TTL_MS = 15_000;
+// 长 TTL + 变更事件显式失效 + 并发请求合并，彻底消除空闲态 15 秒轮询冷启动开销。
+const SLASH_CACHE_TTL_MS = 5 * 60_000;
 
 function buildLiveSessionSettingsPatch(
   key: string,
@@ -96,6 +98,13 @@ export function createPiConfigService(
     options.managedRuntimeDir ?? resolveDefaultManagedRuntimeDir(options.env, platform);
   const changeEmitter = new Emitter<PiConfigChangeEvent>();
   const slashCache = new Map<string, { expiresAt: number; commands: PiSlashCommandDef[] }>();
+  const slashInFlight = new Map<string, Promise<PiSlashCommandDef[]>>();
+  let slashEpoch = 0;
+  const invalidateSlashCache = (): void => {
+    slashEpoch += 1;
+    slashCache.clear();
+    slashInFlight.clear();
+  };
   let disposed = false;
   const unsubExtensionUi = subscribePiExtensionUiState((sessionId) => {
     if (!disposed) changeEmitter.fire({ area: "extensionUi", sessionId });
@@ -189,6 +198,9 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
+          if (op.key === "enableSkillCommands" || op.key === "extensions" || op.key === "skills") {
+            invalidateSlashCache();
+          }
           emitChange("settings");
           syncLiveSettingsQuietly(op.key, write, op.scope, op.workspacePath);
           if (
@@ -207,6 +219,9 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
+          if (op.key === "enableSkillCommands" || op.key === "extensions" || op.key === "skills") {
+            invalidateSlashCache();
+          }
           emitChange("settings");
           syncLiveSettingsQuietly(op.key, write, op.scope, op.workspacePath);
           return { op: "reset", write };
@@ -294,7 +309,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return {
             op: "snapshot",
@@ -307,7 +322,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return {
             op: "snapshot",
@@ -325,7 +340,7 @@ export function createPiConfigService(
             workspacePath: op.workspacePath,
             env: options.env,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           refreshCatalogQuietly();
           emitChange("resources");
           return { op: "package", result };
@@ -338,7 +353,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return { op: "skills", skills };
         }
@@ -349,7 +364,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return { op: "skills", skills };
         }
@@ -359,7 +374,7 @@ export function createPiConfigService(
             folderPath: op.folderPath,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return { op: "skills", skills };
         }
@@ -371,7 +386,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return { op: "prompts", prompts };
         }
@@ -382,7 +397,7 @@ export function createPiConfigService(
             scope: op.scope,
             workspacePath: op.workspacePath,
           });
-          slashCache.clear();
+          invalidateSlashCache();
           emitChange("resources");
           return { op: "prompts", prompts };
         }
@@ -430,27 +445,50 @@ export function createPiConfigService(
     },
 
     async listSlashCommands(params) {
-      const cacheKey = params?.workspacePath?.trim() || "__global__";
+      const workspacePath = params?.workspacePath?.trim() || undefined;
+      const cacheKey = workspacePath || "__global__";
       const now = Date.now();
       const cached = slashCache.get(cacheKey);
       if (!params?.refresh && cached && cached.expiresAt > now) {
         return cached.commands;
       }
-      const dynamicRaw = await options.agentService
-        ?.listDynamicCommands?.(params?.workspacePath)
-        .catch(() => []);
-      const mapped = (dynamicRaw ?? []).map((cmd) => {
-        const source: "skill" | "prompt" | "extension" =
-          cmd.source === "skill" ? "skill" : cmd.source === "prompt" ? "prompt" : "extension";
-        return {
-          name: cmd.name,
-          description: cmd.description,
-          source,
-        };
-      });
-      const merged = mergePiSlashCommands(mapped);
-      slashCache.set(cacheKey, { expiresAt: now + SLASH_CACHE_TTL_MS, commands: merged });
-      return merged;
+      if (!params?.refresh) {
+        const pending = slashInFlight.get(cacheKey);
+        if (pending) return pending;
+      }
+      const startEpoch = slashEpoch;
+      const loadPromise = (async () => {
+        const [diskEntries, dynamicRaw] = await Promise.all([
+          readPiDiskSlashCommandEntries(getAgentDir(), workspacePath).catch(() => []),
+          options.agentService?.listDynamicCommands?.(workspacePath).catch(() => []) ??
+            Promise.resolve([]),
+        ]);
+        const liveMapped = (dynamicRaw ?? []).map((cmd) => {
+          const source: "skill" | "prompt" | "extension" =
+            cmd.source === "skill" ? "skill" : cmd.source === "prompt" ? "prompt" : "extension";
+          return {
+            name: cmd.name,
+            description: cmd.description,
+            source,
+          };
+        });
+        const merged = mergePiSlashCommands([...liveMapped, ...diskEntries]);
+        if (!disposed && slashEpoch === startEpoch) {
+          slashCache.set(cacheKey, {
+            expiresAt: Date.now() + SLASH_CACHE_TTL_MS,
+            commands: merged,
+          });
+        }
+        return merged;
+      })();
+      slashInFlight.set(cacheKey, loadPromise);
+      try {
+        return await loadPromise;
+      } finally {
+        if (slashInFlight.get(cacheKey) === loadPromise) {
+          slashInFlight.delete(cacheKey);
+        }
+      }
     },
 
     async runSessionAction(op) {
@@ -472,7 +510,7 @@ export function createPiConfigService(
     dispose() {
       disposed = true;
       unsubExtensionUi();
-      slashCache.clear();
+      invalidateSlashCache();
       changeEmitter.dispose();
     },
   };
