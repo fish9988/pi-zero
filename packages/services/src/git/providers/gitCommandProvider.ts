@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS, DEFAULT_GIT_OUTPUT_BYTES } from "../config.js";
 import {
   createGitEnvironmentProvider,
@@ -105,6 +106,10 @@ export function createGitCommandProvider(options?: {
         let stderr = "";
         let stdoutBytes = 0;
         let stderrBytes = 0;
+        // 修复原因：逐块调用 chunk.toString("utf-8") 会在管道分包切在多字节 UTF-8（如中文文件名/diff）
+        // 中间时产生 U+FFFD 乱码；改为按流持有 StringDecoder 并在 close 时统一 flush 尾部字节。
+        const stdoutDecoder = new StringDecoder("utf8");
+        const stderrDecoder = new StringDecoder("utf8");
         let timedOut = false;
         let timeoutElapsedMs: number | undefined;
         let forceKillAttempted = false;
@@ -208,8 +213,10 @@ export function createGitCommandProvider(options?: {
             return;
           }
 
-          const text = chunk.toString("utf-8");
-          command.onOutput?.({ stream: target, text });
+          const text = (target === "stdout" ? stdoutDecoder : stderrDecoder).write(chunk);
+          if (text.length > 0) {
+            command.onOutput?.({ stream: target, text });
+          }
           if (target === "stdout") {
             stdout += text;
             stdoutBytes += byteLength;
@@ -233,6 +240,18 @@ export function createGitCommandProvider(options?: {
         child.stdout?.on("data", appendStdoutChunk);
         child.stderr?.on("data", appendStderrChunk);
         child.once("close", (exitCode, signal) => {
+          if (!outputTruncated) {
+            const stdoutTail = stdoutDecoder.end();
+            if (stdoutTail.length > 0) {
+              command.onOutput?.({ stream: "stdout", text: stdoutTail });
+              stdout += stdoutTail;
+            }
+            const stderrTail = stderrDecoder.end();
+            if (stderrTail.length > 0) {
+              command.onOutput?.({ stream: "stderr", text: stderrTail });
+              stderr += stderrTail;
+            }
+          }
           settle(buildResult(exitCode, signal));
         });
       });

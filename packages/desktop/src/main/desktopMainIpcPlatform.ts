@@ -121,8 +121,20 @@ export function registerPlatformIpcHandlers(options: {
   /** Browser tab 关闭、挂起、恢复与跨重启 shell IPC。 */
   browserViewResidencyHandlers?: BrowserViewResidencyIpcHandlers;
 }) {
-  ipcMain.handle(PlatformChannels.SelectDirectory, async () => {
-    const result = await dialog.showOpenDialog({
+  const showOpenDialogForSender = (
+    event: Electron.IpcMainInvokeEvent,
+    dialogOptions: Electron.OpenDialogOptions,
+  ) => {
+    // 修复原因：Windows 上无父窗口调用 showOpenDialog 会弹出非模态资源管理器窗口，
+    // 容易落到无边框 Acrylic 主窗口背后或允许重复弹出；绑定所属 BrowserWindow 以保持模态前置。
+    const senderWindow = BrowserWindow.fromWebContents(event.sender);
+    return senderWindow && !senderWindow.isDestroyed()
+      ? dialog.showOpenDialog(senderWindow, dialogOptions)
+      : dialog.showOpenDialog(dialogOptions);
+  };
+
+  ipcMain.handle(PlatformChannels.SelectDirectory, async (event) => {
+    const result = await showOpenDialogForSender(event, {
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {
@@ -131,15 +143,15 @@ export function registerPlatformIpcHandlers(options: {
     return result.filePaths[0];
   });
 
-  ipcMain.handle(PlatformChannels.SelectDirectories, async () => {
-    const result = await dialog.showOpenDialog({
+  ipcMain.handle(PlatformChannels.SelectDirectories, async (event) => {
+    const result = await showOpenDialogForSender(event, {
       properties: ["openDirectory", "createDirectory", "multiSelections"],
     });
     return result.canceled ? [] : result.filePaths;
   });
 
-  ipcMain.handle(PlatformChannels.SelectFile, async () => {
-    const result = await dialog.showOpenDialog({
+  ipcMain.handle(PlatformChannels.SelectFile, async (event) => {
+    const result = await showOpenDialogForSender(event, {
       properties: ["openFile"],
     });
     if (result.canceled || result.filePaths.length === 0) {
@@ -148,8 +160,8 @@ export function registerPlatformIpcHandlers(options: {
     return result.filePaths[0];
   });
 
-  ipcMain.handle(PlatformChannels.SelectFiles, async () => {
-    const result = await dialog.showOpenDialog({
+  ipcMain.handle(PlatformChannels.SelectFiles, async (event) => {
+    const result = await showOpenDialogForSender(event, {
       properties: ["openFile", "multiSelections"],
     });
     if (result.canceled || result.filePaths.length === 0) {

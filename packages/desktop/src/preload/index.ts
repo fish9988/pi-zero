@@ -135,7 +135,6 @@ const shareImportCallbacks = new Set<(payload: { shareCode: string }) => void>()
 const pendingShareImports: { shareCode: string }[] = [];
 const MACOS_WINDOW_CONTROLS_BASE_LEFT_PADDING_PX = 96;
 const WINDOWS_WINDOW_CONTROLS_BASE_RIGHT_PADDING_PX = 136;
-const WINDOWS_TITLE_BAR_HEIGHT_PX = 48;
 const DESKTOP_ZOOM_FACTOR_STEP = 1.1;
 const DESKTOP_ZOOM_MIN_LEVEL = -3;
 const DESKTOP_ZOOM_MAX_LEVEL = 5;
@@ -170,8 +169,10 @@ function readCurrentWindowControlsOverlayReadyPayload(): WindowControlsOverlayRe
         }
       : process.platform === "win32"
         ? {
-            rightPaddingPx: Math.round(WINDOWS_WINDOW_CONTROLS_BASE_RIGHT_PADDING_PX / zoomFactor),
-            titleBarHeightPx: Math.round(WINDOWS_TITLE_BAR_HEIGHT_PX * zoomFactor),
+            // 修复原因：Windows 主窗口已切换为 renderer 自绘窗控（frame: false + registerCustomWindowsControls），
+            // 与 main 进程 desktopWindowButtonPosition.ts 保持一致，返回固定 CSS 像素 136px，
+            // 不再按原生 titleBarOverlay 除以 zoomFactor，避免非 100% 缩放启动时标题栏右侧留白跳变。
+            rightPaddingPx: WINDOWS_WINDOW_CONTROLS_BASE_RIGHT_PADDING_PX,
           }
         : {};
   return {

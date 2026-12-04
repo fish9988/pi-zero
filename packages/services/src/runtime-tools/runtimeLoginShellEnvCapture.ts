@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { prependPathEntries } from "./runtimeToolResolver.js";
 
 const LOGIN_ENV_CAPTURE_PREFIX = "__ZCODE_LOGIN_ENV_START__";
@@ -101,6 +102,9 @@ const executeLoginShell: LoginShellExecutor = (shellPath, shellArgs, options) =>
       detached: process.platform !== "win32",
     });
     let stdout = "";
+    // 修复原因：login shell 环境变量可能包含中文路径等非 ASCII UTF-8 值，逐块 toString("utf8")
+    // 会在多字节字符跨 chunk 边界时产生 U+FFFD 乱码；使用 StringDecoder 并在 close 时 flush。
+    const stdoutDecoder = new StringDecoder("utf8");
     let outputBytes = 0;
     let settled = false;
 
@@ -121,13 +125,12 @@ const executeLoginShell: LoginShellExecutor = (shellPath, shellArgs, options) =>
       else resolve(stdout);
     };
     const appendOutput = (chunk: Buffer | string, includeInStdout: boolean) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      outputBytes += Buffer.byteLength(text);
+      outputBytes += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
       if (outputBytes > options.maxBuffer) {
         killProcessTree();
         settle(new Error(`login shell environment capture exceeded ${options.maxBuffer} bytes`));
       } else if (includeInStdout) {
-        stdout += text;
+        stdout += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
       }
     };
 
@@ -135,6 +138,8 @@ const executeLoginShell: LoginShellExecutor = (shellPath, shellArgs, options) =>
     child.stderr.on("data", (chunk: Buffer | string) => appendOutput(chunk, false));
     child.once("error", (error) => settle(error));
     child.once("close", (code, signal) => {
+      const tail = stdoutDecoder.end();
+      if (tail.length > 0) stdout += tail;
       if (code === 0) settle();
       else {
         settle(

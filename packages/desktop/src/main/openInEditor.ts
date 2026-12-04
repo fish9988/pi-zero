@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { isAbsolute, win32 } from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { shell } from "electron";
 import type { OpenInEditorOptions, OpenInEditorRemoteTarget } from "@zcode/shared";
 import { listWSLDistros } from "@zcode/server/remote/wsl-detect.js";
@@ -22,17 +22,69 @@ interface OpenInEditorResult {
 }
 
 const VSCODE_EDITOR_IDS = new Set(["vscode", "vscode-insiders"]);
+const WINDOWS_EXE_PATH_RE = /\.exe$/i;
+const WINDOWS_CMD_SHIM_RE = /\.(?:cmd|bat)$/i;
 
 const stringifyError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 const execFileAsync = (file: string, args: string[]): Promise<void> =>
   new Promise((resolve, reject) => {
-    execFile(file, args, (error) => (error ? reject(error) : resolve()));
+    // 修复原因：Windows 上未传 windowsHide: true 时，拉起控制台 CLI 或检测命令会闪现黑色命令行窗口。
+    execFile(file, args, { windowsHide: true }, (error) => (error ? reject(error) : resolve()));
   });
 
+function quoteWindowsCmdToken(token: string): string {
+  if (token.includes("\r") || token.includes("\n") || token.includes("\0")) {
+    throw new Error("Invalid control character in Windows editor launch argument");
+  }
+  const escaped = token.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+function buildWindowsCmdCommandLine(file: string, args: string[]): string {
+  // cmd.exe /s /c 会剥离首尾最外层一对引号，再执行内部整行命令；
+  // 外层补一对引号可同时兼容带空格的可执行路径与带空格的目标目录参数。
+  return `"${[file, ...args].map(quoteWindowsCmdToken).join(" ")}"`;
+}
+
+async function spawnDetachedWindowsEditor(
+  target: string,
+  args: string[],
+  options?: { viaCmdShim?: boolean },
+): Promise<void> {
+  // 修复原因：Windows GUI 编辑器（Code.exe、Cursor.exe、Trae.exe、JetBrains idea64.exe 等）首次启动
+  // 或前台驻留时不会立刻退出；沿用 execFile 会挂起 IPC 并缓冲输出直至 maxBuffer 失败。
+  // 同时 Node 20.12+/22+ 禁止 shell: false 直接拉起 .cmd/.bat shim（会报 EINVAL）。
+  // 这里对 .exe 使用 detached spawn + unref()，仅在必须回退 .cmd shim 时经 ComSpec /d /s /c 隐藏拉起。
+  const useCmdShim = options?.viaCmdShim === true || WINDOWS_CMD_SHIM_RE.test(target);
+  const child = useCmdShim
+    ? spawn(
+        process.env.ComSpec || "cmd.exe",
+        ["/d", "/s", "/c", buildWindowsCmdCommandLine(target, args)],
+        {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        },
+      )
+    : spawn(target, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  child.unref();
+}
+
 async function openPathViaShell(path: string): Promise<OpenInEditorResult> {
-  const error = await shell.openPath(path);
+  const targetPath = process.platform === "win32" ? win32.normalize(path) : path;
+  const error = await shell.openPath(targetPath);
   return error ? { success: false, error } : { success: true };
 }
 
@@ -150,15 +202,15 @@ async function openVSCodeRemoteSshFolder(
     buildVSCodeSshFolderUri(path, remoteTarget),
   ];
 
+  if (process.platform === "win32") {
+    return openWindowsEditor(editorId, appPath, args, command);
+  }
+
   if (command) {
     try {
       await execFileAsync(command, args);
       return { success: true };
     } catch (error) {
-      if (process.platform === "win32") {
-        return openWindowsEditor(editorId, appPath, args, error);
-      }
-
       try {
         await execFileAsync("open", ["-a", appPath, "--args", ...args]);
         return { success: true };
@@ -176,11 +228,7 @@ async function openVSCodeRemoteSshFolder(
   }
 
   try {
-    if (process.platform === "win32") {
-      await execFileAsync(appPath, args);
-    } else {
-      await execFileAsync("open", ["-a", appPath, "--args", ...args]);
-    }
+    await execFileAsync("open", ["-a", appPath, "--args", ...args]);
     return { success: true };
   } catch (error) {
     logger.warn("[editors] 打开 VS Code 远程工作区失败", {
@@ -208,15 +256,15 @@ async function openVSCodeRemoteWslFolder(
 
   const args = [pathKind === "file" ? "--file-uri" : "--folder-uri", folderUri.uri];
 
+  if (process.platform === "win32") {
+    return openWindowsEditor(editorId, appPath, args, command);
+  }
+
   if (command) {
     try {
       await execFileAsync(command, args);
       return { success: true };
     } catch (error) {
-      if (process.platform === "win32") {
-        return openWindowsEditor(editorId, appPath, args, error);
-      }
-
       try {
         await execFileAsync("open", ["-a", appPath, "--args", ...args]);
         return { success: true };
@@ -234,11 +282,7 @@ async function openVSCodeRemoteWslFolder(
   }
 
   try {
-    if (process.platform === "win32") {
-      await execFileAsync(appPath, args);
-    } else {
-      await execFileAsync("open", ["-a", appPath, "--args", ...args]);
-    }
+    await execFileAsync("open", ["-a", appPath, "--args", ...args]);
     return { success: true };
   } catch (error) {
     logger.warn("[editors] 打开 VS Code WSL 工作区失败", {
@@ -292,21 +336,54 @@ async function openWindowsEditor(
   editorId: string,
   appPath: string,
   args: string[],
-  cliError?: unknown,
+  command: string | null = null,
 ): Promise<OpenInEditorResult> {
-  try {
-    await execFileAsync(appPath, args);
-    return { success: true };
-  } catch (error) {
-    logger.warn("[editors] 打开 Windows 编辑器失败", {
-      editorId,
-      args,
-      appPath,
-      error: stringifyError(error),
-      cliError: cliError === undefined ? undefined : stringifyError(cliError),
-    });
-    return { success: false, error: stringifyError(error) };
+  let primaryError: unknown;
+  const trimmedAppPath = appPath.trim();
+  const hasResolvedExe =
+    trimmedAppPath.length > 0 &&
+    WINDOWS_EXE_PATH_RE.test(trimmedAppPath) &&
+    existsSync(trimmedAppPath);
+
+  // 修复原因：Windows 上优先直连已解析的 .exe（如 Code.exe / Cursor.exe），避免先调用
+  // code.cmd / cursor.cmd 触发 ENOENT/EINVAL 或闪现黑框；仅在 .exe 缺失或启动失败时回退 CLI shim。
+  if (hasResolvedExe) {
+    try {
+      await spawnDetachedWindowsEditor(trimmedAppPath, args);
+      return { success: true };
+    } catch (error) {
+      primaryError = error;
+    }
   }
+
+  if (command) {
+    try {
+      const viaCmdShim = !WINDOWS_EXE_PATH_RE.test(command);
+      await spawnDetachedWindowsEditor(command, args, { viaCmdShim });
+      return { success: true };
+    } catch (error) {
+      primaryError ??= error;
+    }
+  }
+
+  if (trimmedAppPath.length > 0 && !hasResolvedExe) {
+    try {
+      await spawnDetachedWindowsEditor(trimmedAppPath, args);
+      return { success: true };
+    } catch (error) {
+      primaryError = error;
+    }
+  }
+
+  const finalError = primaryError ?? new Error(`unable to launch Windows editor: ${editorId}`);
+  logger.warn("[editors] 打开 Windows 编辑器失败", {
+    editorId,
+    args,
+    appPath,
+    command,
+    error: stringifyError(finalError),
+  });
+  return { success: false, error: stringifyError(finalError) };
 }
 
 /**
@@ -410,14 +487,21 @@ export async function openInEditor(
   }
 
   if (editorId === "explorer") {
+    // 修复原因：Windows 资源管理器的 shell.showItemInFolder 遇到正斜杠（C:/...）时会定位失败
+    // 或回落到默认“文档”目录；调用前统一用 win32.normalize 转为原生反斜杠路径。
+    const normalizedExplorerPath = process.platform === "win32" ? win32.normalize(path) : path;
     if (pathKind !== "file") {
-      return openPathViaShell(path);
+      return openPathViaShell(normalizedExplorerPath);
     }
 
     // Explorer 已委托打开请求后仍可能非零退出，按退出码回退会重复打开窗口。
     // 本地文件直接使用系统定位 API，只发出一次打开所在目录并选中文件的请求。
-    shell.showItemInFolder(path);
+    shell.showItemInFolder(normalizedExplorerPath);
     return { success: true };
+  }
+
+  if (process.platform === "win32") {
+    return openWindowsEditor(editorId, appPath, [win32.normalize(path)], def.command);
   }
 
   if (def.command) {
@@ -425,10 +509,6 @@ export async function openInEditor(
       await execFileAsync(def.command, [path]);
       return { success: true };
     } catch (error) {
-      if (process.platform === "win32") {
-        return openWindowsEditor(editorId, appPath, [path], error);
-      }
-
       try {
         await execFileAsync("open", ["-a", appPath, path]);
         return { success: true };
@@ -445,11 +525,7 @@ export async function openInEditor(
   }
 
   try {
-    if (process.platform === "win32") {
-      await execFileAsync(appPath, [path]);
-    } else {
-      await execFileAsync("open", ["-a", appPath, path]);
-    }
+    await execFileAsync("open", ["-a", appPath, path]);
     return { success: true };
   } catch (error) {
     logger.warn("[editors] 打开编辑器失败", {

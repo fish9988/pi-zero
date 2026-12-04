@@ -45,12 +45,81 @@ const WORKSPACE_FILE_GIT_DIRECTORY_STATUS_PRIORITY: Record<WorkspaceFileGitStatu
   ignored: 3,
 };
 
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:(?:\/|$)/;
+
+function isWindowsDriveOrUncPath(normalizedPath: string): boolean {
+  return WINDOWS_DRIVE_PATH_RE.test(normalizedPath) || normalizedPath.startsWith("//");
+}
+
 function normalizeForRelativePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  // 修复原因：Windows 上 Git 与 Electron 对话框可能返回不同大小写的盘符（c:/ vs C:/），
+  // 统一将盘符字母规范为大写，同时保留后续目录/文件名原样大小写以不影响展示。
+  return WINDOWS_DRIVE_PATH_RE.test(normalized)
+    ? `${normalized[0]!.toUpperCase()}${normalized.slice(1)}`
+    : normalized;
+}
+
+function normalizeForPathComparison(path: string): string {
+  const normalized = normalizeForRelativePath(path);
+  // Windows 盘符与 UNC 路径在文件系统上大小写不敏感；比较前缀/相等/目录归属时统一小写兜底。
+  return isWindowsDriveOrUncPath(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 function normalizeForGitStatusPath(path: string): string {
   return normalizeForRelativePath(path);
+}
+
+function resolveWorkspacePathSeparator(workspacePath: string, fallbackPath: string): "\\" | "/" {
+  // 修复原因：statusByPath 等规范化键已把反斜杠转为正斜杠；若按子路径判断是否用反斜杠，
+  // Windows 上会把父目录拼成 "C:\repo/src"，导致 childrenByDirectory.get 全部失配、已删文件消失。
+  // 应优先以 workspacePath 自身的分隔符为准，再回退到 fallbackPath。
+  if (workspacePath.includes("\\") && !workspacePath.includes("/")) {
+    return "\\";
+  }
+  if (workspacePath.includes("/") && !workspacePath.includes("\\")) {
+    return "/";
+  }
+  return fallbackPath.includes("\\") && !fallbackPath.includes("/") ? "\\" : "/";
+}
+
+function trimWorkspaceRootTrailingSeparators(workspacePath: string): string {
+  const trimmed = workspacePath.replace(/[\\/]+$/, "");
+  if (/^[a-zA-Z]:$/.test(trimmed)) {
+    return `${trimmed}${workspacePath.includes("\\") ? "\\" : "/"}`;
+  }
+  return trimmed;
+}
+
+function stripWorkspacePrefixPreservingCase(
+  workspacePath: string,
+  targetPath: string,
+): string | null {
+  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
+  const normalizedTargetPath = normalizeForRelativePath(targetPath);
+  const exactPrefix = `${normalizedWorkspacePath}/`;
+  if (normalizedTargetPath.startsWith(exactPrefix)) {
+    return normalizedTargetPath.slice(exactPrefix.length);
+  }
+
+  const comparedWorkspacePath = normalizeForPathComparison(workspacePath);
+  const comparedTargetPath = normalizeForPathComparison(targetPath);
+  const comparedPrefix = `${comparedWorkspacePath}/`;
+  if (!comparedTargetPath.startsWith(comparedPrefix)) {
+    return null;
+  }
+
+  // 当大小写转换未改变 UTF-16 长度时直接按原前缀长度切分，保留子路径真实大小写。
+  if (
+    comparedWorkspacePath.length === normalizedWorkspacePath.length &&
+    comparedTargetPath.length === normalizedTargetPath.length
+  ) {
+    return normalizedTargetPath.slice(exactPrefix.length);
+  }
+
+  const workspaceSegments = normalizedWorkspacePath.split("/").filter(Boolean);
+  const targetSegments = normalizedTargetPath.split("/").filter(Boolean);
+  return targetSegments.slice(workspaceSegments.length).join("/");
 }
 
 function resolveWorkspaceFileGitStatus(
@@ -100,7 +169,22 @@ export function getWorkspaceFileGitStatus(
   statusByPath: ReadonlyMap<string, WorkspaceFileGitStatus>,
   filePath: string,
 ): WorkspaceFileGitStatus | null {
-  return statusByPath.get(normalizeForGitStatusPath(filePath)) ?? null;
+  const normalized = normalizeForGitStatusPath(filePath);
+  const direct = statusByPath.get(normalized);
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  if (isWindowsDriveOrUncPath(normalized)) {
+    const comparedTarget = normalized.toLowerCase();
+    for (const [candidatePath, status] of statusByPath) {
+      if (normalizeForPathComparison(candidatePath) === comparedTarget) {
+        return status;
+      }
+    }
+  }
+
+  return null;
 }
 
 export function buildWorkspaceFileIgnoredPathSet(paths: readonly string[]): Set<string> {
@@ -111,7 +195,21 @@ export function isWorkspaceFileGitIgnored(
   ignoredPathSet: ReadonlySet<string>,
   filePath: string,
 ): boolean {
-  return ignoredPathSet.has(normalizeForGitStatusPath(filePath));
+  const normalized = normalizeForGitStatusPath(filePath);
+  if (ignoredPathSet.has(normalized)) {
+    return true;
+  }
+
+  if (isWindowsDriveOrUncPath(normalized)) {
+    const comparedTarget = normalized.toLowerCase();
+    for (const candidatePath of ignoredPathSet) {
+      if (normalizeForPathComparison(candidatePath) === comparedTarget) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function isWorkspaceFileTreeDeletedFile(
@@ -133,12 +231,12 @@ export function getWorkspaceDirectoryGitStatuses(
   statusByPath: ReadonlyMap<string, WorkspaceFileGitStatus>,
   directoryPath: string,
 ): WorkspaceFileGitStatus[] {
-  const normalizedDirectoryPath = normalizeForGitStatusPath(directoryPath);
-  const directoryPrefix = `${normalizedDirectoryPath}/`;
+  const comparedDirectoryPath = normalizeForPathComparison(directoryPath);
+  const directoryPrefix = `${comparedDirectoryPath}/`;
   const statuses = new Set<WorkspaceFileGitStatus>();
 
   for (const [path, status] of statusByPath) {
-    if (!normalizeForGitStatusPath(path).startsWith(directoryPrefix)) {
+    if (!normalizeForPathComparison(path).startsWith(directoryPrefix)) {
       continue;
     }
 
@@ -172,8 +270,18 @@ export function addDeletedGitStatusRowsToWorkspaceFileTree(params: {
       continue;
     }
 
-    const currentChildren =
-      (nextChildrenByDirectory ?? params.childrenByDirectory).get(parentDirectory) ?? null;
+    const activeMap = nextChildrenByDirectory ?? params.childrenByDirectory;
+    let resolvedParentDirectory = parentDirectory;
+    let currentChildren = activeMap.get(parentDirectory) ?? null;
+    if (!currentChildren && isWindowsDriveOrUncPath(normalizeForRelativePath(parentDirectory))) {
+      for (const [candidateDirectory, children] of activeMap) {
+        if (areWorkspaceFilePathsEqual(candidateDirectory, parentDirectory)) {
+          resolvedParentDirectory = candidateDirectory;
+          currentChildren = children;
+          break;
+        }
+      }
+    }
     if (!currentChildren) {
       continue;
     }
@@ -188,7 +296,7 @@ export function addDeletedGitStatusRowsToWorkspaceFileTree(params: {
         path,
         name: getPathLeaf(path),
         type: "file" as const,
-        depth: getWorkspaceFileDirectoryChildDepth(params.rootPath, parentDirectory),
+        depth: getWorkspaceFileDirectoryChildDepth(params.rootPath, resolvedParentDirectory),
       },
     ].sort((left, right) => {
       if (left.type !== right.type) {
@@ -201,38 +309,35 @@ export function addDeletedGitStatusRowsToWorkspaceFileTree(params: {
     // 修复：deleted 文件已不在文件系统里，单靠 readdir 无法生成行，
     // 导致文件树只能在目录上显示聚合点，看不到具体文件的 D 状态。
     nextChildrenByDirectory ??= new Map(params.childrenByDirectory);
-    nextChildrenByDirectory.set(parentDirectory, nextChildren);
+    nextChildrenByDirectory.set(resolvedParentDirectory, nextChildren);
   }
 
   return nextChildrenByDirectory ?? params.childrenByDirectory;
 }
 
 export function getWorkspaceFileRelativePath(workspacePath: string, filePath: string): string {
-  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
-  const normalizedFilePath = normalizeForRelativePath(filePath);
-
-  if (normalizedWorkspacePath === normalizedFilePath) {
+  if (areWorkspaceFilePathsEqual(workspacePath, filePath)) {
     return ".";
   }
 
-  const workspacePrefix = `${normalizedWorkspacePath}/`;
-  if (normalizedFilePath.startsWith(workspacePrefix)) {
-    return normalizedFilePath.slice(workspacePrefix.length);
+  const relativePath = stripWorkspacePrefixPreservingCase(workspacePath, filePath);
+  if (relativePath !== null) {
+    return relativePath;
   }
 
   return getPathLeaf(filePath);
 }
 
 export function areWorkspaceFilePathsEqual(leftPath: string, rightPath: string): boolean {
-  return normalizeForRelativePath(leftPath) === normalizeForRelativePath(rightPath);
+  return normalizeForPathComparison(leftPath) === normalizeForPathComparison(rightPath);
 }
 
 export function isWorkspaceFilePathInside(workspacePath: string, filePath: string): boolean {
-  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
-  const normalizedFilePath = normalizeForRelativePath(filePath);
+  const comparedWorkspacePath = normalizeForPathComparison(workspacePath);
+  const comparedFilePath = normalizeForPathComparison(filePath);
   return (
-    normalizedFilePath === normalizedWorkspacePath ||
-    normalizedFilePath.startsWith(`${normalizedWorkspacePath}/`)
+    comparedFilePath === comparedWorkspacePath ||
+    comparedFilePath.startsWith(`${comparedWorkspacePath}/`)
   );
 }
 
@@ -240,24 +345,17 @@ export function getWorkspaceFileAncestorDirectories(
   workspacePath: string,
   filePath: string,
 ): string[] {
-  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
-  const normalizedFilePath = normalizeForRelativePath(filePath);
-  const workspacePrefix = `${normalizedWorkspacePath}/`;
-
-  if (
-    !isWorkspaceFilePathInside(workspacePath, filePath) ||
-    normalizedFilePath === normalizedWorkspacePath
-  ) {
+  const relativePath = stripWorkspacePrefixPreservingCase(workspacePath, filePath);
+  if (relativePath === null) {
     return [];
   }
 
-  const relativePath = normalizedFilePath.slice(workspacePrefix.length);
   const relativeSegments = relativePath.split("/").filter(Boolean);
   if (relativeSegments.length <= 1) {
     return [];
   }
 
-  const separator = filePath.includes("\\") && !filePath.includes("/") ? "\\" : "/";
+  const separator = resolveWorkspacePathSeparator(workspacePath, filePath);
   const basePath = workspacePath.replace(/[\\/]+$/, "");
   const ancestorSegments = relativeSegments.slice(0, -1);
   const ancestors: string[] = [];
@@ -275,45 +373,30 @@ export function getWorkspaceFileDirectoryChildDepth(
   workspacePath: string,
   directoryPath: string,
 ): number {
-  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
-  const normalizedDirectoryPath = normalizeForRelativePath(directoryPath);
-
-  if (
-    normalizedDirectoryPath === normalizedWorkspacePath ||
-    !isWorkspaceFilePathInside(workspacePath, directoryPath)
-  ) {
+  const relativePath = stripWorkspacePrefixPreservingCase(workspacePath, directoryPath);
+  if (relativePath === null) {
     return 0;
   }
 
-  const workspacePrefix = `${normalizedWorkspacePath}/`;
-  return normalizedDirectoryPath.slice(workspacePrefix.length).split("/").filter(Boolean).length;
+  return relativePath.split("/").filter(Boolean).length;
 }
 
 export function getWorkspaceFileParentDirectory(
   workspacePath: string,
   directoryPath: string,
 ): string | null {
-  const normalizedWorkspacePath = normalizeForRelativePath(workspacePath);
-  const normalizedDirectoryPath = normalizeForRelativePath(directoryPath);
-
-  if (
-    normalizedDirectoryPath === normalizedWorkspacePath ||
-    !isWorkspaceFilePathInside(workspacePath, directoryPath)
-  ) {
+  const relativePath = stripWorkspacePrefixPreservingCase(workspacePath, directoryPath);
+  if (relativePath === null) {
     return null;
   }
 
-  const workspacePrefix = `${normalizedWorkspacePath}/`;
-  const relativeSegments = normalizedDirectoryPath
-    .slice(workspacePrefix.length)
-    .split("/")
-    .filter(Boolean);
+  const relativeSegments = relativePath.split("/").filter(Boolean);
   const parentSegments = relativeSegments.slice(0, -1);
   if (parentSegments.length === 0) {
-    return workspacePath.replace(/[\\/]+$/, "");
+    return trimWorkspaceRootTrailingSeparators(workspacePath);
   }
 
-  const separator = directoryPath.includes("\\") && !directoryPath.includes("/") ? "\\" : "/";
+  const separator = resolveWorkspacePathSeparator(workspacePath, directoryPath);
   return `${workspacePath.replace(/[\\/]+$/, "")}${separator}${parentSegments.join(separator)}`;
 }
 
