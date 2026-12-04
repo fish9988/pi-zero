@@ -280,9 +280,15 @@ export function MentionPanel({
     };
   }, [totalVirtualSize, updateScrollMaskState, virtualRows.length]);
 
+  const virtualItems = virtualizer.getVirtualItems();
+  const activeVirtualItem =
+    selectedVirtualIndex >= 0
+      ? (virtualItems.find((item) => item.index === selectedVirtualIndex) ?? null)
+      : null;
+
   return (
     <div
-      className="mb-1 overflow-hidden rounded-2xl border border-border bg-menu shadow-xs"
+      className="zcode-mention-panel-in mb-1 overflow-hidden rounded-2xl border border-border bg-menu shadow-xs"
       data-testid={TID_PROMPT_SUGGESTION_PANEL}
       data-trigger={trigger}
     >
@@ -302,7 +308,17 @@ export function MentionPanel({
               position: "relative",
             }}
           >
-            {virtualizer.getVirtualItems().map((virtualItem) => {
+            {/* 单个 GPU 合成滑块：仅用 translateY 追踪当前选中虚拟行，避免每行重绘与布局抖动。 */}
+            <div
+              aria-hidden="true"
+              data-mention-active-pill="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-8 rounded-xl bg-selected transition-[transform,opacity] duration-[140ms] ease-[var(--zcode-ease-out)] motion-reduce:transition-none"
+              style={{
+                opacity: activeVirtualItem ? 1 : 0,
+                transform: `translateY(${activeVirtualItem ? activeVirtualItem.start + 1 : 0}px)`,
+              }}
+            />
+            {virtualItems.map((virtualItem) => {
               const row = virtualRows[virtualItem.index];
               if (!row) return null;
 
@@ -327,6 +343,7 @@ export function MentionPanel({
                       row={row}
                       isSelected={row.flatOptionIndex === selectedIndex}
                       isHovered={row.flatOptionIndex === hoveredOptionIndex}
+                      useGlidingHighlight={Boolean(activeVirtualItem)}
                       onSelect={onSelect}
                       onHover={setHoveredOptionIndex}
                     />
@@ -431,12 +448,14 @@ function OptionRow({
   row,
   isSelected,
   isHovered,
+  useGlidingHighlight,
   onSelect,
   onHover,
 }: {
   row: Extract<VirtualRow, { kind: "option" }>;
   isSelected: boolean;
   isHovered: boolean;
+  useGlidingHighlight: boolean;
   onSelect: (index: number) => void;
   onHover: (index: number | null) => void;
 }) {
@@ -462,7 +481,9 @@ function OptionRow({
           isDisabled
             ? "cursor-not-allowed opacity-50"
             : isSelected
-              ? "bg-selected"
+              ? useGlidingHighlight
+                ? "bg-transparent"
+                : "bg-selected"
               : isHovered
                 ? "bg-hover"
                 : "hover:bg-hover",

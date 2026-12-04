@@ -30,6 +30,7 @@ import { appendWorkspaceFileMentionToComposer } from "@/lib/workspaceFileCompose
 import { usePromptEditorDragState } from "@/prompt-editor/usePromptEditorDragState.js";
 import { ChatPromptActionMenu } from "@/prompt-editor/ChatPromptActionMenu.js";
 import { useComposerToolbarFit } from "@/prompt-editor/useComposerToolbarFit.js";
+import { isReducedMotionPreferred } from "@/motion/tokens.js";
 
 function runAfterFrame(callback: () => void) {
   if (typeof requestAnimationFrame === "function") {
@@ -181,6 +182,31 @@ export function ChatPromptEditor({
   const resolvedTriggerPanelContainer = triggerPanelContainer ?? internalTriggerPanelContainer;
   const latestTextRef = useRef(initialValue ?? "");
   const hasSyncedInitialValueRef = useRef(false);
+  const typingBarRef = useRef<HTMLSpanElement | null>(null);
+  const lastTypingPulseAtRef = useRef(0);
+  // 输入小动画：仅用 ref + WAAPI 在底部微光条上触发节流脉冲（~110ms），零 React setState 重渲染，不拖累输入热路径。
+  const handleInputCapture = useCallback(() => {
+    const bar = typingBarRef.current;
+    if (!bar || typeof bar.animate !== "function" || isReducedMotionPreferred()) {
+      return;
+    }
+    const now = performance.now();
+    if (now - lastTypingPulseAtRef.current < 110) {
+      return;
+    }
+    lastTypingPulseAtRef.current = now;
+    bar.animate(
+      [
+        { opacity: 0.42, transform: "scaleX(0.68)" },
+        { opacity: 0.92, transform: "scaleX(0.96)" },
+        { opacity: 0.42, transform: "scaleX(0.68)" },
+      ],
+      {
+        duration: 320,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+    );
+  }, []);
   const {
     externalFileDragging,
     internalDragging,
@@ -417,19 +443,21 @@ export function ChatPromptEditor({
       )}
       <div
         data-composer-layout={layout}
+        onInputCapture={handleInputCapture}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          "relative flex flex-col gap-3 overflow-hidden rounded-2xl border-[0.5px] border-input-border bg-input p-3 shadow-(--shadow-composer-soft) transition-colors hover:border-input-border-hover focus-within:!border-input-border-focused focus-within:bg-input-focused",
+          "relative flex flex-col gap-3 overflow-hidden rounded-2xl border-[0.5px] border-input-border bg-input p-3 shadow-(--shadow-composer-soft) transition-[border-color,background-color,box-shadow] duration-200 ease-[var(--zcode-ease-out)] hover:border-input-border-hover focus-within:!border-input-border-focused focus-within:bg-input-focused motion-reduce:transition-none",
           isInline && "flex-row flex-wrap items-end gap-2 p-2",
           (isWorkspaceFileDropActive || isExternalFileDropActive) &&
             "border-brand bg-input-focused ring-1 ring-brand/30",
           shellClassName,
         )}
       >
+        <span ref={typingBarRef} aria-hidden="true" className="zcode-composer-typing-bar" />
         {draggingOverlayHint ? (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-accent/55 backdrop-blur-sm">
+          <div className="zcode-drag-overlay-in pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-accent/55 backdrop-blur-sm">
             <div className="flex items-center gap-2 rounded-full border border-border bg-accent px-4 py-2 text-ui-base text-foreground shadow-sm">
               <Hand className="size-4 text-foreground" />
               <span>{draggingOverlayHint}</span>
@@ -437,10 +465,25 @@ export function ChatPromptEditor({
           </div>
         ) : null}
 
-        {topContent ? (
-          // 单行布局下附件等内容单独占输入行上方一整行。
-          <div className={isInline ? "basis-full" : "contents"}>{topContent}</div>
-        ) : null}
+        {isInline ? (
+          topContent ? (
+            // 单行布局下附件等内容单独占输入行上方一整行。
+            <div className="basis-full">{topContent}</div>
+          ) : null
+        ) : (
+          // 堆叠布局用 grid-template-rows 0fr -> 1fr 平滑展开附件与编辑状态条，不直接过渡 Lexical contenteditable 高度。
+          <div
+            aria-hidden={!topContent || undefined}
+            className={cn(
+              "grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[var(--zcode-ease-out)] motion-reduce:transition-none",
+              topContent
+                ? "grid-rows-[1fr] opacity-100"
+                : "-mb-3 grid-rows-[0fr] opacity-0 pointer-events-none",
+            )}
+          >
+            <div className="min-h-0 overflow-hidden">{topContent}</div>
+          </div>
+        )}
         {/* 单行布局把「+」放到输入区左侧；只有菜单按钮换位置重新挂载，编辑器位置不变。 */}
         {isInline ? actionMenuNode : null}
         {inputLeadingContent ? (

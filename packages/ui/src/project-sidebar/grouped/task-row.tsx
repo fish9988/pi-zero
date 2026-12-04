@@ -168,6 +168,7 @@ function GroupedTaskRowComponent({
     <div
       role={dragOverlay ? undefined : "button"}
       tabIndex={dragOverlay ? undefined : 0}
+      data-sidebar-active={!dragOverlay && isActive ? "true" : undefined}
       data-mobile-active-task={!dragOverlay && isMobileActive ? "true" : undefined}
       className={cn(
         "group/task-row",
@@ -395,6 +396,7 @@ function GroupedTaskRowComponent({
       data-grouped-task-key={groupedTaskDomKey}
       data-testid={testId(TID_TASK_ITEM, task.taskId)}
       data-task-item-key={groupedTaskDomKey}
+      data-sidebar-active={isActive ? "true" : undefined}
       data-mobile-active-task={isMobileActive ? "true" : undefined}
       className={cn(
         "group/task-row",

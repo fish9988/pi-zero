@@ -3,7 +3,7 @@ import { memo, useContext, type ReactNode, useEffect, useRef, useState } from "r
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible.js";
 import { Button } from "@/components/ui/button.js";
 import { cn } from "@/components/lib/utils.js";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CopyStateIcon } from "@/components/ui/copy-state-icon.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
   Tooltip,
@@ -277,11 +277,7 @@ function ToolLayoutComponent({
                         : "chat.toolCall.copyError",
                     })}
                   >
-                    {isFailureTooltipCopied ? (
-                      <CheckIcon className="size-3" />
-                    ) : (
-                      <CopyIcon className="size-3" />
-                    )}
+                    <CopyStateIcon copied={isFailureTooltipCopied} className="size-3" />
                   </Button>
                 ) : null}
               </div>

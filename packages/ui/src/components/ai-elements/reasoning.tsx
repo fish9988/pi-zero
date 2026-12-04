@@ -410,7 +410,8 @@ export const ReasoningTrigger = memo(
               <ChevronRightIcon
                 data-summary-chevron
                 className={cn(
-                  "size-4 shrink-0 text-foreground-subtlest transition-opacity transition-transform",
+                  // Bugfix：Tailwind v4 中同时写 transition-opacity transition-transform 时后者会覆盖 transition-property，合并为单一复合过渡属性。
+                  "size-4 shrink-0 text-foreground-subtlest transition-[transform,opacity] duration-200 ease-out motion-reduce:transition-none",
                   isOpen
                     ? "rotate-90 opacity-100"
                     : "rotate-0 opacity-0 group-hover/reasoning:opacity-100",

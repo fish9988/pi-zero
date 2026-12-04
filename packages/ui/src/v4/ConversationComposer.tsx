@@ -42,7 +42,13 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { cn } from "@/components/lib/utils.js";
+import {
+  ZCODE_MOTION_DURATION_S,
+  ZCODE_MOTION_EASE,
+  isReducedMotionPreferred,
+} from "@/motion/tokens.js";
 import { HighspeedComposerBackground } from "@/highspeed/HighspeedActivationVisual.js";
 import { useHighspeedComposerEntrance } from "@/highspeed/useHighspeedComposerEntrance.js";
 import {
@@ -1476,10 +1482,57 @@ function ConversationComposerImpl({
     (canReload || (routingAllowsSend && attachmentsReady && submissionReady && !runtimeBlocked));
   // 旧 UI 状态机：streaming + 空草稿 → Stop；有草稿 → 发送键（入队）。
   const showStopControl = canStop && !hasDraftToSubmit;
+  const prefersReducedMotion = useReducedMotion() === true;
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sendIconRef = useRef<HTMLSpanElement | null>(null);
+  const prevCanSendRef = useRef(canSend);
 
   useEffect(() => {
+    const wasCanSend = prevCanSendRef.current;
+    prevCanSendRef.current = canSend;
     if (!canSend) setSendTooltipOpen(false);
-  }, [canSend]);
+    // 可发送态从禁用变为就绪时轻弹一次（WAAPI，无额外 state 刷新）。
+    if (
+      canSend &&
+      !wasCanSend &&
+      !showStopControl &&
+      !prefersReducedMotion &&
+      !isReducedMotionPreferred()
+    ) {
+      const button = sendButtonRef.current;
+      if (button && typeof button.animate === "function") {
+        button.animate(
+          [
+            { transform: "scale(0.92)" },
+            { transform: "scale(1.06)", offset: 0.58 },
+            { transform: "scale(1)" },
+          ],
+          {
+            duration: 200,
+            easing: "cubic-bezier(0.34, 1.45, 0.64, 1)",
+          },
+        );
+      }
+    }
+  }, [canSend, prefersReducedMotion, showStopControl]);
+
+  const triggerSendLaunch = useCallback(() => {
+    if (isReducedMotionPreferred()) return;
+    const icon = sendIconRef.current;
+    if (!icon || typeof icon.animate !== "function") return;
+    icon.animate(
+      [
+        { opacity: 1, transform: "translateY(0)" },
+        { opacity: 0, transform: "translateY(-6px)", offset: 0.42 },
+        { opacity: 0, transform: "translateY(5px)", offset: 0.43 },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      {
+        duration: 190,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+    );
+  }, []);
 
   const submit: ComposerSubmit = useCallback(
     async (
@@ -2056,6 +2109,7 @@ function ConversationComposerImpl({
   const handleEditorSubmit = useCallback(
     (value: string) => {
       textRef.current = value;
+      triggerSendLaunch();
       const reverseDelivery = reversePointerDeliveryRef.current;
       reversePointerDeliveryRef.current = false;
       const followupMode = snapshotRef.current?.config.followupMode;
@@ -2067,13 +2121,14 @@ function ConversationComposerImpl({
       );
       return false;
     },
-    [submit],
+    [submit, triggerSendLaunch],
   );
 
   const handleModifiedEditorSubmit = useCallback(
     (value: string) => {
       const followupMode = snapshotRef.current?.config.followupMode;
       textRef.current = value;
+      triggerSendLaunch();
       // inputRouting 在 turn 启动初期可能仍为 startNow，不能用它
       // 推断空闲。组合键始终表达单次反向 delivery；空闲时 CLI 自然 startNow。
       void submit(
@@ -2084,7 +2139,7 @@ function ConversationComposerImpl({
       );
       return false;
     },
-    [submit],
+    [submit, triggerSendLaunch],
   );
 
   const handleClearQueueSend = useCallback(() => {
@@ -2291,263 +2346,284 @@ function ConversationComposerImpl({
             className="flex max-w-full flex-wrap gap-2"
             data-composer-file-attachments-row="true"
           >
-            {orderedComposerAttachments.map((attachment) => {
-              const isClipboardTextAttachment = attachment.sourceKind === "clipboard-text";
-              const isMediaAttachment = isMediaChatComposerAttachment(attachment);
-              const isVideoAttachment = isVideoChatComposerAttachment(attachment);
-              const isPdfAttachment = isPdfChatComposerAttachment(attachment);
-              const mediaType = attachment.objectUrl
-                ? attachment.mimeType
-                : attachment.mimeType.startsWith("image/")
-                  ? "application/octet-stream"
-                  : attachment.mimeType;
-              const canPreviewImageAttachment =
-                Boolean(attachment.objectUrl) && isImageChatComposerAttachment(attachment);
-              const canPreviewVideoAttachment = Boolean(attachment.objectUrl) && isVideoAttachment;
-              const canPreviewPdfAttachment = Boolean(attachment.objectUrl) && isPdfAttachment;
-              const fileDisplayDescriptor = resolveFileDisplayDescriptor(
-                attachment.localPath ?? attachment.filename,
-              );
-              const uploadStatusLabel =
-                attachment.uploadStatus === "uploading"
-                  ? intl.formatMessage(
-                      { id: "chat.attachments.upload.uploading" },
-                      { progress: String(attachment.uploadProgress) },
-                    )
-                  : attachment.uploadStatus === "failed"
+            <AnimatePresence initial={false} mode="popLayout">
+              {orderedComposerAttachments.map((attachment) => {
+                const isClipboardTextAttachment = attachment.sourceKind === "clipboard-text";
+                const isMediaAttachment = isMediaChatComposerAttachment(attachment);
+                const isVideoAttachment = isVideoChatComposerAttachment(attachment);
+                const isPdfAttachment = isPdfChatComposerAttachment(attachment);
+                const mediaType = attachment.objectUrl
+                  ? attachment.mimeType
+                  : attachment.mimeType.startsWith("image/")
+                    ? "application/octet-stream"
+                    : attachment.mimeType;
+                const canPreviewImageAttachment =
+                  Boolean(attachment.objectUrl) && isImageChatComposerAttachment(attachment);
+                const canPreviewVideoAttachment =
+                  Boolean(attachment.objectUrl) && isVideoAttachment;
+                const canPreviewPdfAttachment = Boolean(attachment.objectUrl) && isPdfAttachment;
+                const fileDisplayDescriptor = resolveFileDisplayDescriptor(
+                  attachment.localPath ?? attachment.filename,
+                );
+                const uploadStatusLabel =
+                  attachment.uploadStatus === "uploading"
                     ? intl.formatMessage(
-                        { id: "chat.attachments.upload.failed" },
-                        { message: attachment.uploadError ?? "unknown" },
+                        { id: "chat.attachments.upload.uploading" },
+                        { progress: String(attachment.uploadProgress) },
                       )
-                    : intl.formatMessage({
-                        id: `chat.attachments.upload.${attachment.uploadStatus}`,
-                      });
-              const showUploadStatus =
-                !attachment.localZeroCopy &&
-                (attachment.uploadStatus !== "ready" || attachment.showComplete);
-              return (
-                <Attachment
-                  key={attachment.id}
-                  variant={isMediaAttachment ? "grid" : "inline"}
-                  data-composer-attachment-kind={
-                    isVideoAttachment
-                      ? "video"
-                      : isMediaAttachment
-                        ? "image"
-                        : isPdfAttachment
-                          ? "pdf"
-                          : "file"
-                  }
-                  data-testid={testId(TID_V4_ATTACHMENT, attachment.id)}
-                  data-upload-status={attachment.uploadStatus}
-                  className={cn(
-                    isMediaAttachment
-                      ? "relative size-12 overflow-hidden rounded-lg bg-surface after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:border after:border-border after:content-['']"
-                      : "h-12 w-fit max-w-full min-w-0 gap-2 rounded-lg border border-border bg-surface p-1.5 pr-6 [--attachment-bg:var(--color-surface)] hover:bg-surface-hover",
-                    isHiddenWebElementScreenshot(attachment) && "hidden",
-                  )}
-                  data={{
-                    id: attachment.id,
-                    type: "file",
-                    filename: attachment.filename,
-                    ...(isClipboardTextAttachment
-                      ? {
-                          description: intl.formatMessage(
-                            {
-                              id: "chat.attachments.clipboardText.description",
-                            },
-                            {
-                              lineCount: formatAttachmentLineCount(attachment, locale),
-                            },
-                          ),
-                          displayName: intl.formatMessage({
-                            id: "chat.attachments.clipboardText",
-                          }),
-                          sourceKind: "clipboard-text" as const,
-                        }
-                      : {}),
-                    mediaType,
-                    url: attachment.objectUrl ?? "",
-                  }}
-                  onRemove={() => attachmentsApi.removeAttachment(attachment.id)}
-                  // 附件支持非图片格式，PDF 走独立 PdfViewer，
-                  // 其他文件展示类型图标和文件名，避免 doc 等普通文件被当成图片渲染失败。
-                  // 图片与视频统一按添加顺序进入发送前 gallery，
-                  // 保证同一组媒体可以连续导航。
-                  onOpen={
-                    canPreviewImageAttachment || canPreviewVideoAttachment
-                      ? () => {
-                          const previewIndex = composerMediaPreviewItems.findIndex(
-                            (item) => item.src === attachment.objectUrl,
-                          );
-                          if (previewIndex < 0) return;
-                          setAttachmentPreviewIndex(previewIndex);
-                          setAttachmentPreviewOpen(true);
-                        }
-                      : canPreviewPdfAttachment
-                        ? () => {
-                            setPdfAttachmentPreview({
-                              filename: attachment.filename,
-                              mediaType: "application/pdf",
-                              url: attachment.objectUrl,
-                            });
-                            setPdfAttachmentPreviewOpen(true);
-                          }
-                        : undefined
-                  }
-                  openLabel={
-                    canPreviewVideoAttachment
-                      ? videoAttachmentPreviewTitle
-                      : canPreviewImageAttachment
-                        ? attachmentPreviewTitle
-                        : canPreviewPdfAttachment
-                          ? intl.formatMessage({ id: "chat.attachments.preview.openPdf" })
-                          : undefined
-                  }
-                >
-                  <div
+                    : attachment.uploadStatus === "failed"
+                      ? intl.formatMessage(
+                          { id: "chat.attachments.upload.failed" },
+                          { message: attachment.uploadError ?? "unknown" },
+                        )
+                      : intl.formatMessage({
+                          id: `chat.attachments.upload.${attachment.uploadStatus}`,
+                        });
+                const showUploadStatus =
+                  !attachment.localZeroCopy &&
+                  (attachment.uploadStatus !== "ready" || attachment.showComplete);
+                return (
+                  <motion.div
+                    key={attachment.id}
+                    initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.9, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.88 }}
+                    transition={{
+                      duration: prefersReducedMotion ? 0 : ZCODE_MOTION_DURATION_S.fast,
+                      ease: ZCODE_MOTION_EASE.spring,
+                    }}
                     className={cn(
-                      "relative shrink-0",
-                      isMediaAttachment ? "size-full" : "size-9 rounded-md bg-background",
+                      "max-w-full",
+                      isHiddenWebElementScreenshot(attachment) && "hidden",
                     )}
                   >
-                    <AttachmentPreview
-                      className={cn(
-                        isMediaAttachment ? "size-full rounded-none" : "size-9 rounded-md",
-                      )}
-                      fallbackIcon={
-                        isClipboardTextAttachment ? (
-                          <ClipboardPenLineIcon className="size-3.5 text-muted-foreground" />
-                        ) : (
-                          <FileDisplayIcon
-                            src={fileDisplayDescriptor.fileIconSrc}
-                            size={16}
-                            className="size-4 shrink-0"
-                          />
-                        )
+                    <Attachment
+                      variant={isMediaAttachment ? "grid" : "inline"}
+                      data-composer-attachment-kind={
+                        isVideoAttachment
+                          ? "video"
+                          : isMediaAttachment
+                            ? "image"
+                            : isPdfAttachment
+                              ? "pdf"
+                              : "file"
                       }
-                    />
-                    {showUploadStatus && isMediaAttachment ? (
-                      <span
-                        data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_PROGRESS, attachment.id)}
-                        role={attachment.uploadStatus === "failed" ? "alert" : "status"}
-                        aria-label={uploadStatusLabel}
-                        className="absolute inset-0 grid place-items-center rounded-lg bg-background/85 text-[7px] font-semibold text-foreground"
-                      >
-                        <svg
-                          aria-hidden="true"
-                          className="absolute inset-0 size-full -rotate-90 text-brand"
-                          viewBox="0 0 24 24"
-                        >
-                          <circle
-                            className="stroke-border"
-                            cx="12"
-                            cy="12"
-                            fill="none"
-                            pathLength="100"
-                            r="9"
-                            strokeWidth="2"
-                          />
-                          <circle
-                            className={
-                              attachment.uploadStatus === "failed"
-                                ? "stroke-destructive"
-                                : "stroke-current"
-                            }
-                            cx="12"
-                            cy="12"
-                            fill="none"
-                            pathLength="100"
-                            r="9"
-                            strokeDasharray={`${attachment.uploadProgress} 100`}
-                            strokeLinecap="round"
-                            strokeWidth="2"
-                          />
-                        </svg>
-                        <span className="relative">
-                          {attachment.uploadStatus === "failed"
-                            ? "!"
-                            : `${attachment.uploadProgress}%`}
-                        </span>
-                      </span>
-                    ) : null}
-                  </div>
-                  {!isMediaAttachment ? (
-                    isClipboardTextAttachment ? (
-                      <AttachmentInfo className="max-w-48 text-ui-base text-foreground" />
-                    ) : (
-                      <div className="min-w-0 max-w-40 flex-1">
-                        <span
-                          className="block truncate text-ui-base font-medium text-foreground"
-                          title={attachment.filename}
-                        >
-                          {attachment.sourceKind === "topic-history"
-                            ? intl.formatMessage(
-                                { id: "chat.attachments.topicHistory" },
-                                { count: attachment.messageCount ?? 0 },
-                              )
-                            : attachment.filename}
-                        </span>
-                        <span className="block truncate text-ui-sm font-normal text-foreground-subtle">
-                          {getComposerAttachmentTypeLabel(attachment.filename, attachment.mimeType)}
-                        </span>
-                      </div>
-                    )
-                  ) : null}
-                  {showUploadStatus && !isMediaAttachment ? (
-                    <span
-                      data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_PROGRESS, attachment.id)}
-                      role={attachment.uploadStatus === "failed" ? "alert" : "status"}
-                      title={uploadStatusLabel}
+                      data-testid={testId(TID_V4_ATTACHMENT, attachment.id)}
+                      data-upload-status={attachment.uploadStatus}
                       className={cn(
-                        "max-w-28 truncate text-ui-sm font-normal text-foreground-subtle",
-                        attachment.uploadStatus === "failed" && "text-destructive",
+                        isMediaAttachment
+                          ? "relative size-12 overflow-hidden rounded-lg bg-surface after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:border after:border-border after:content-['']"
+                          : "h-12 w-fit max-w-full min-w-0 gap-2 rounded-lg border border-border bg-surface p-1.5 pr-6 [--attachment-bg:var(--color-surface)] hover:bg-surface-hover",
+                        isHiddenWebElementScreenshot(attachment) && "hidden",
                       )}
-                    >
-                      {attachment.uploadStatus === "uploading"
-                        ? `${attachment.uploadProgress}%`
-                        : uploadStatusLabel}
-                    </span>
-                  ) : null}
-                  {attachment.uploadStatus === "failed" ? (
-                    <button
-                      type="button"
-                      data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_RETRY, attachment.id)}
-                      aria-label={intl.formatMessage({
-                        id: "chat.attachments.upload.retry",
-                      })}
-                      title={uploadStatusLabel}
-                      className="grid size-5 shrink-0 place-items-center rounded-md text-destructive hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        attachmentsApi.retryAttachment(attachment.id);
+                      data={{
+                        id: attachment.id,
+                        type: "file",
+                        filename: attachment.filename,
+                        ...(isClipboardTextAttachment
+                          ? {
+                              description: intl.formatMessage(
+                                {
+                                  id: "chat.attachments.clipboardText.description",
+                                },
+                                {
+                                  lineCount: formatAttachmentLineCount(attachment, locale),
+                                },
+                              ),
+                              displayName: intl.formatMessage({
+                                id: "chat.attachments.clipboardText",
+                              }),
+                              sourceKind: "clipboard-text" as const,
+                            }
+                          : {}),
+                        mediaType,
+                        url: attachment.objectUrl ?? "",
                       }}
+                      onRemove={() => attachmentsApi.removeAttachment(attachment.id)}
+                      // 附件支持非图片格式，PDF 走独立 PdfViewer，
+                      // 其他文件展示类型图标和文件名，避免 doc 等普通文件被当成图片渲染失败。
+                      // 图片与视频统一按添加顺序进入发送前 gallery，
+                      // 保证同一组媒体可以连续导航。
+                      onOpen={
+                        canPreviewImageAttachment || canPreviewVideoAttachment
+                          ? () => {
+                              const previewIndex = composerMediaPreviewItems.findIndex(
+                                (item) => item.src === attachment.objectUrl,
+                              );
+                              if (previewIndex < 0) return;
+                              setAttachmentPreviewIndex(previewIndex);
+                              setAttachmentPreviewOpen(true);
+                            }
+                          : canPreviewPdfAttachment
+                            ? () => {
+                                setPdfAttachmentPreview({
+                                  filename: attachment.filename,
+                                  mediaType: "application/pdf",
+                                  url: attachment.objectUrl,
+                                });
+                                setPdfAttachmentPreviewOpen(true);
+                              }
+                            : undefined
+                      }
+                      openLabel={
+                        canPreviewVideoAttachment
+                          ? videoAttachmentPreviewTitle
+                          : canPreviewImageAttachment
+                            ? attachmentPreviewTitle
+                            : canPreviewPdfAttachment
+                              ? intl.formatMessage({ id: "chat.attachments.preview.openPdf" })
+                              : undefined
+                      }
                     >
-                      <RotateCcwIcon className="size-3" />
-                    </button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    data-composer-attachment-remove={attachment.id}
-                    aria-label={intl.formatMessage({
-                      id: "chat.attachments.remove",
-                    })}
-                    className="absolute right-0.5 top-0.5 z-20 size-3.5 rounded-full bg-primary p-0 text-primary-foreground opacity-0 transition-opacity hover:bg-primary/80 hover:text-primary-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      attachmentsApi.removeAttachment(attachment.id);
-                    }}
-                  >
-                    <XIcon className="size-2.5" />
-                  </Button>
-                </Attachment>
-              );
-            })}
+                      <div
+                        className={cn(
+                          "relative shrink-0",
+                          isMediaAttachment ? "size-full" : "size-9 rounded-md bg-background",
+                        )}
+                      >
+                        <AttachmentPreview
+                          className={cn(
+                            isMediaAttachment ? "size-full rounded-none" : "size-9 rounded-md",
+                          )}
+                          fallbackIcon={
+                            isClipboardTextAttachment ? (
+                              <ClipboardPenLineIcon className="size-3.5 text-muted-foreground" />
+                            ) : (
+                              <FileDisplayIcon
+                                src={fileDisplayDescriptor.fileIconSrc}
+                                size={16}
+                                className="size-4 shrink-0"
+                              />
+                            )
+                          }
+                        />
+                        {showUploadStatus && isMediaAttachment ? (
+                          <span
+                            data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_PROGRESS, attachment.id)}
+                            role={attachment.uploadStatus === "failed" ? "alert" : "status"}
+                            aria-label={uploadStatusLabel}
+                            className="absolute inset-0 grid place-items-center rounded-lg bg-background/85 text-[7px] font-semibold text-foreground"
+                          >
+                            <svg
+                              aria-hidden="true"
+                              className="absolute inset-0 size-full -rotate-90 text-brand"
+                              viewBox="0 0 24 24"
+                            >
+                              <circle
+                                className="stroke-border"
+                                cx="12"
+                                cy="12"
+                                fill="none"
+                                pathLength="100"
+                                r="9"
+                                strokeWidth="2"
+                              />
+                              <circle
+                                className={cn(
+                                  "transition-[stroke-dasharray] duration-200 ease-out motion-reduce:transition-none",
+                                  attachment.uploadStatus === "failed"
+                                    ? "stroke-destructive"
+                                    : "stroke-current",
+                                )}
+                                cx="12"
+                                cy="12"
+                                fill="none"
+                                pathLength="100"
+                                r="9"
+                                strokeDasharray={`${attachment.uploadProgress} 100`}
+                                strokeLinecap="round"
+                                strokeWidth="2"
+                              />
+                            </svg>
+                            <span className="relative">
+                              {attachment.uploadStatus === "failed"
+                                ? "!"
+                                : `${attachment.uploadProgress}%`}
+                            </span>
+                          </span>
+                        ) : null}
+                      </div>
+                      {!isMediaAttachment ? (
+                        isClipboardTextAttachment ? (
+                          <AttachmentInfo className="max-w-48 text-ui-base text-foreground" />
+                        ) : (
+                          <div className="min-w-0 max-w-40 flex-1">
+                            <span
+                              className="block truncate text-ui-base font-medium text-foreground"
+                              title={attachment.filename}
+                            >
+                              {attachment.sourceKind === "topic-history"
+                                ? intl.formatMessage(
+                                    { id: "chat.attachments.topicHistory" },
+                                    { count: attachment.messageCount ?? 0 },
+                                  )
+                                : attachment.filename}
+                            </span>
+                            <span className="block truncate text-ui-sm font-normal text-foreground-subtle">
+                              {getComposerAttachmentTypeLabel(
+                                attachment.filename,
+                                attachment.mimeType,
+                              )}
+                            </span>
+                          </div>
+                        )
+                      ) : null}
+                      {showUploadStatus && !isMediaAttachment ? (
+                        <span
+                          data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_PROGRESS, attachment.id)}
+                          role={attachment.uploadStatus === "failed" ? "alert" : "status"}
+                          title={uploadStatusLabel}
+                          className={cn(
+                            "max-w-28 truncate text-ui-sm font-normal text-foreground-subtle",
+                            attachment.uploadStatus === "failed" && "text-destructive",
+                          )}
+                        >
+                          {attachment.uploadStatus === "uploading"
+                            ? `${attachment.uploadProgress}%`
+                            : uploadStatusLabel}
+                        </span>
+                      ) : null}
+                      {attachment.uploadStatus === "failed" ? (
+                        <button
+                          type="button"
+                          data-testid={testId(TID_V4_ATTACHMENT_UPLOAD_RETRY, attachment.id)}
+                          aria-label={intl.formatMessage({
+                            id: "chat.attachments.upload.retry",
+                          })}
+                          title={uploadStatusLabel}
+                          className="grid size-5 shrink-0 place-items-center rounded-md text-destructive hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            attachmentsApi.retryAttachment(attachment.id);
+                          }}
+                        >
+                          <RotateCcwIcon className="size-3" />
+                        </button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        data-composer-attachment-remove={attachment.id}
+                        aria-label={intl.formatMessage({
+                          id: "chat.attachments.remove",
+                        })}
+                        className="absolute right-0.5 top-0.5 z-20 size-3.5 rounded-full bg-primary p-0 text-primary-foreground opacity-0 transition-opacity hover:bg-primary/80 hover:text-primary-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          attachmentsApi.removeAttachment(attachment.id);
+                        }}
+                      >
+                        <XIcon className="size-2.5" />
+                      </Button>
+                    </Attachment>
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
           </Attachments>
         ) : null}
         {codeCommentContexts.length > 0 ||
@@ -2555,7 +2631,13 @@ function ConversationComposerImpl({
         pptxElementReferences.length > 0 ||
         conversationSelectionReferences.length > 0 ||
         pluginUiContexts.length > 0 ? (
-          <div
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: prefersReducedMotion ? 0 : ZCODE_MOTION_DURATION_S.fast,
+              ease: ZCODE_MOTION_EASE.out,
+            }}
             className="flex max-w-full flex-wrap items-center gap-2"
             data-composer-context-attachments-row="true"
           >
@@ -2604,7 +2686,7 @@ function ConversationComposerImpl({
               }
               onRemoveAll={clearConversationSelectionReferences}
             />
-          </div>
+          </motion.div>
         ) : null}
       </div>
     );
@@ -2623,6 +2705,7 @@ function ConversationComposerImpl({
     isHiddenWebElementScreenshot,
     intl,
     locale,
+    prefersReducedMotion,
     removeCodeCommentContext,
     removeConversationSelectionReference,
     removeWebElementContextByUser,
@@ -2745,42 +2828,60 @@ function ConversationComposerImpl({
             permissionGuide={voiceInput.permissionGuide}
           />
         ) : null}
-        {showStopControl ? (
-          <ControlHintTooltip title={stopTooltipTitle} shortcut="Esc">
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon-md"
-              onClick={handleStopClick}
-              data-testid={TID_V4_STOP}
-              className="rounded-full"
-              aria-label={stopTooltipTitle}
-            >
-              <SquareIcon className="size-4 fill-current" />
-              <span className="sr-only">{stopTooltipTitle}</span>
-            </Button>
-          </ControlHintTooltip>
-        ) : (
-          <ControlHintTooltip
-            title={resolvedSendTooltipTitle}
-            shortcut={resolvedSendTooltipShortcut}
-            open={Boolean(modifierTooltip) || sendTooltipOpen}
-            onOpenChange={setSendTooltipOpen}
+        {/* 发送 ↔ 停止共享同一稳定按钮实例，状态切换时保留焦点与 tooltip，仅内部图标形变。 */}
+        <ControlHintTooltip
+          title={showStopControl ? stopTooltipTitle : resolvedSendTooltipTitle}
+          shortcut={showStopControl ? "Esc" : resolvedSendTooltipShortcut}
+          open={showStopControl ? undefined : Boolean(modifierTooltip) || sendTooltipOpen}
+          onOpenChange={showStopControl ? undefined : setSendTooltipOpen}
+        >
+          <Button
+            ref={sendButtonRef}
+            type={showStopControl ? "button" : "submit"}
+            variant={showStopControl ? "secondary" : "default"}
+            size="icon-md"
+            disabled={showStopControl ? false : !canSend}
+            onClick={showStopControl ? handleStopClick : handleSendButtonClick}
+            data-testid={showStopControl ? TID_V4_STOP : TID_V4_COMPOSER_SEND}
+            aria-label={showStopControl ? stopTooltipTitle : resolvedSendTooltipTitle}
+            className={cn(
+              "cursor-pointer gap-1 rounded-full",
+              !showStopControl && "bg-brand text-ui-base text-foreground-inverse hover:bg-brand/80",
+            )}
           >
-            <Button
-              type="submit"
-              size="icon-md"
-              disabled={!canSend}
-              onClick={handleSendButtonClick}
-              data-testid={TID_V4_COMPOSER_SEND}
-              aria-label={resolvedSendTooltipTitle}
-              className="cursor-pointer gap-1 rounded-full bg-brand text-ui-base text-foreground-inverse hover:bg-brand/80"
+            <span
+              ref={sendIconRef}
+              className="relative inline-flex size-4 items-center justify-center"
             >
-              {pending ? <Spinner className="size-4" /> : <ArrowUpIcon className="size-4" />}
-              <span className="sr-only">{resolvedSendTooltipTitle}</span>
-            </Button>
-          </ControlHintTooltip>
-        )}
+              <AnimatePresence initial={false} mode="popLayout">
+                <motion.span
+                  key={showStopControl ? "stop" : pending ? "pending" : "send"}
+                  className="inline-flex size-4 items-center justify-center"
+                  initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.72, rotate: -18 }}
+                  animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                  exit={
+                    prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.72, rotate: 18 }
+                  }
+                  transition={{
+                    duration: prefersReducedMotion ? 0 : ZCODE_MOTION_DURATION_S.fast,
+                    ease: ZCODE_MOTION_EASE.spring,
+                  }}
+                >
+                  {showStopControl ? (
+                    <SquareIcon className="size-4 fill-current" />
+                  ) : pending ? (
+                    <Spinner className="size-4" />
+                  ) : (
+                    <ArrowUpIcon className="size-4" />
+                  )}
+                </motion.span>
+              </AnimatePresence>
+            </span>
+            <span className="sr-only">
+              {showStopControl ? stopTooltipTitle : resolvedSendTooltipTitle}
+            </span>
+          </Button>
+        </ControlHintTooltip>
       </div>
     ),
     [
@@ -2818,6 +2919,7 @@ function ConversationComposerImpl({
       onSendCompressionCommand,
       onSwitchMode,
       pending,
+      prefersReducedMotion,
       provider,
       modifierTooltip,
       resolvedSendTooltipShortcut,
@@ -2857,29 +2959,39 @@ function ConversationComposerImpl({
           onConfigPickerOpenChange={handleConfigPickerOpenChange}
           onSwitchMode={onSwitchMode}
         />
-        {activeInlineBashMode ? (
-          <span
-            data-testid="v4-composer-inline-bash-pill"
-            data-inline-bash-mode={activeInlineBashMode}
-            className={cn(
-              "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-ui-xs font-medium",
-              activeInlineBashMode === "excluded"
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-            )}
-          >
-            <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span>
-              {activeInlineBashMode === "excluded"
-                ? isZhLocale
-                  ? "!! 本地命令 · 零 Token 不进上下文"
-                  : "!! Local command · Zero-token, excluded from LLM"
-                : isZhLocale
-                  ? "! 本地命令 · 结果进上下文"
-                  : "! Local command · Output joins LLM context"}
-            </span>
-          </span>
-        ) : null}
+        <AnimatePresence initial={false} mode="popLayout">
+          {activeInlineBashMode ? (
+            <motion.span
+              key="inline-bash-pill"
+              initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.92, x: -4 }}
+              animate={{ opacity: 1, scale: 1, x: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.92, x: -4 }}
+              transition={{
+                duration: prefersReducedMotion ? 0 : ZCODE_MOTION_DURATION_S.fast,
+                ease: ZCODE_MOTION_EASE.spring,
+              }}
+              data-testid="v4-composer-inline-bash-pill"
+              data-inline-bash-mode={activeInlineBashMode}
+              className={cn(
+                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-ui-xs font-medium transition-colors duration-150",
+                activeInlineBashMode === "excluded"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+              )}
+            >
+              <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                {activeInlineBashMode === "excluded"
+                  ? isZhLocale
+                    ? "!! 本地命令 · 零 Token 不进上下文"
+                    : "!! Local command · Zero-token, excluded from LLM"
+                  : isZhLocale
+                    ? "! 本地命令 · 结果进上下文"
+                    : "! Local command · Output joins LLM context"}
+              </span>
+            </motion.span>
+          ) : null}
+        </AnimatePresence>
         {sessionId && workspaceHookAdmission ? (
           <WorkspaceHookPendingIndicator
             key={JSON.stringify([sessionId, workspaceHookAdmission.bundleDigest])}
@@ -2922,6 +3034,7 @@ function ConversationComposerImpl({
       backgroundWorkOpenTarget,
       onOpenRunningBackgroundWorks,
       onSwitchMode,
+      prefersReducedMotion,
       provider,
       runningSubagentCount,
       sessionId,
