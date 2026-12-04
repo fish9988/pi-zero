@@ -54,9 +54,12 @@ import {
   createPiWorkspaceBucket,
   diffDiskSessionSummaries,
   disposePiWorkspaceBucket,
+  findLiveClientInWorkspaceBuckets,
+  findMatchingPiWorkspaceBucket,
   loadHydratedPiSessionFromDisk,
   mergePublishedSessionSummaries,
   reloadRewoundPiSessionFromDisk,
+  removeSessionFromWorkspaceBuckets,
   syncPiLiveSessionSettingsAcrossWorkspaces,
   type PiWorkspaceBucket,
 } from "#src/pi-runtime/adapters/piSessionHydration.js";
@@ -67,6 +70,11 @@ const LIVE_SESSION_REGISTRY_DEBOUNCE_MS = 120;
 
 export type { PiWorkspaceBucket };
 
+type PiDynamicCommandsChangeEvent = {
+  readonly workspacePath?: string | undefined;
+  readonly workspaceIdentity?: string | undefined;
+};
+
 export function commandCacheKey(sessionId: string | null, commandId: string): string {
   return `${sessionId ?? "__global__"}\0${commandId}`;
 }
@@ -75,6 +83,9 @@ export class PiWorkspaceHub {
   private readonly workspaces = new Map<string, PiWorkspaceBucket>();
   private readonly generationByWorkspaceKey = new Map<string, number>();
   private readonly sessionRegistryListeners = new Set<() => void>();
+  private readonly dynamicCommandsListeners = new Set<
+    (event: PiDynamicCommandsChangeEvent) => void
+  >();
   private readonly catalog: PiModelCatalog;
   readonly attachments = new PiAttachmentStore();
   private readonly scanner: PiSessionIndexScanner;
@@ -123,13 +134,22 @@ export class PiWorkspaceHub {
   }
 
   getWorkspace(target: ZCodeAgentWorkspaceTarget): PiWorkspaceBucket | undefined {
-    return this.workspaces.get(resolveWorkspaceKey(target));
+    return findMatchingPiWorkspaceBucket({
+      workspaces: this.workspaces,
+      target,
+      platform: this.platform,
+    });
   }
 
   getOrCreateWorkspace(target: ZCodeAgentWorkspaceTarget): PiWorkspaceBucket {
-    const key = resolveWorkspaceKey(target);
-    const existing = this.workspaces.get(key);
+    const existing = findMatchingPiWorkspaceBucket({
+      workspaces: this.workspaces,
+      target,
+      platform: this.platform,
+      requireUnscopedForFallback: true,
+    });
     if (existing) return existing;
+    const key = resolveWorkspaceKey(target);
     const generation = (this.generationByWorkspaceKey.get(key) ?? 0) + 1;
     this.generationByWorkspaceKey.set(key, generation);
     const bucket = createPiWorkspaceBucket(target, key, generation);
@@ -207,6 +227,11 @@ export class PiWorkspaceHub {
           }
         },
         onProcessActivityChanged: () => this.idleReaper.notifyProcessActivityChanged(),
+        onLiveClientReady: () =>
+          this.notifyDynamicCommandsChanged({
+            workspacePath: bucket.workspacePath,
+            workspaceIdentity: bucket.workspaceIdentity,
+          }),
       },
     });
     if (!bucket.disposed) {
@@ -508,7 +533,7 @@ export class PiWorkspaceHub {
     target: ZCodeAgentWorkspaceTarget,
     sessionId: string,
   ): Promise<void> {
-    const bucket = this.getOrCreateWorkspace(target);
+    const bucket = this.getWorkspace(target) ?? this.getOrCreateWorkspace(target);
     const existing = bucket.sessions.get(sessionId);
     const fallbackFilePath =
       existing?.getSessionFilePath() ?? bucket.diskSessions.get(sessionId)?.file ?? null;
@@ -533,23 +558,29 @@ export class PiWorkspaceHub {
     }
   }
 
-  findLiveClientForWorkspace(workspacePath?: string): PiRpcClient | null {
-    if (workspacePath?.trim()) {
-      const bucket = this.getWorkspace({ workspacePath });
-      if (!bucket) return null;
-      for (const ctrl of bucket.sessions.values()) {
-        const client = ctrl.getLiveClient();
-        if (client) return client;
-      }
-      return null;
+  findLiveClientForWorkspace(
+    workspacePath?: string,
+    workspaceIdentity?: string,
+  ): PiRpcClient | null {
+    return findLiveClientInWorkspaceBuckets({
+      workspaces: this.workspaces,
+      workspacePath,
+      workspaceIdentity,
+      platform: this.platform,
+    });
+  }
+
+  onDynamicCommandsChanged(listener: (event: PiDynamicCommandsChangeEvent) => void): () => void {
+    this.dynamicCommandsListeners.add(listener);
+    return () => {
+      this.dynamicCommandsListeners.delete(listener);
+    };
+  }
+
+  notifyDynamicCommandsChanged(event: PiDynamicCommandsChangeEvent): void {
+    for (const listener of this.dynamicCommandsListeners) {
+      listener(event);
     }
-    for (const bucket of this.workspaces.values()) {
-      for (const ctrl of bucket.sessions.values()) {
-        const client = ctrl.getLiveClient();
-        if (client) return client;
-      }
-    }
-    return null;
   }
 
   /** 将 `compaction.enabled` / `steeringMode` / `followUpMode` 热同步至全部（或指定工作区）活跃会话。 */
@@ -627,25 +658,15 @@ export class PiWorkspaceHub {
     target: ZCodeAgentWorkspaceTarget,
     sessionId: string,
   ): Promise<string | null> {
-    let knownFile: string | null = null;
-    const direct = this.getWorkspace(target);
-    const buckets = [
-      ...(direct ? [direct] : []),
-      ...[...this.workspaces.values()].filter(
-        (c) => c !== direct && (c.sessions.has(sessionId) || c.diskSessions.has(sessionId)),
-      ),
-    ];
-    for (const bucket of buckets) {
-      const controller = bucket.sessions.get(sessionId);
-      const disk = bucket.diskSessions.get(sessionId);
-      knownFile ??= controller?.getSessionFilePath() ?? disk?.file ?? null;
-      bucket.sessions.delete(sessionId);
-      bucket.diskSessions.delete(sessionId);
-      bucket.deletedSessionIds.add(sessionId);
-      if (controller) await controller.disposeAndWait();
-      this.emitSessionsIndexDeltas(bucket, [{ op: "session.removed", sessionId }]);
-    }
-    if (buckets.length > 0) this.notifySessionRegistryChanged();
+    const { knownFile, touchedCount } = await removeSessionFromWorkspaceBuckets({
+      workspaces: this.workspaces,
+      target,
+      sessionId,
+      platform: this.platform,
+      emitRemoved: (bucket, removedId) =>
+        this.emitSessionsIndexDeltas(bucket, [{ op: "session.removed", sessionId: removedId }]),
+    });
+    if (touchedCount > 0) this.notifySessionRegistryChanged();
     return knownFile;
   }
 
@@ -680,6 +701,7 @@ export class PiWorkspaceHub {
   async disposeAllAndWait(): Promise<void> {
     this.idleReaper.dispose();
     this.sessionRegistryListeners.clear();
+    this.dynamicCommandsListeners.clear();
     const allBuckets = [...this.workspaces.values()];
     this.workspaces.clear();
     await Promise.all(allBuckets.map((bucket) => this.disposeBucket(bucket)));

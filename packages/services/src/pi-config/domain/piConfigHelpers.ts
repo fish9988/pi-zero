@@ -228,11 +228,16 @@ export function buildSafePiPackageArgs(
 ): string[] {
   const trimmed = typeof source === "string" ? source.trim() : "";
   if (trimmed) {
+    // Bugfix 原因：`runPiPackageAction` 使用 `spawn(..., { shell: false })`，不会经 shell 拆词；
+    // 此前无差别拒绝空白字符会误杀 Windows 带空格本地插件路径（如 `C:\Users\John Doe\my-plugin`）。
+    // 仅对远程 npm:/git URL 拒绝空白字符，本地路径允许合法空格，同时继续严禁前导 `-`、控制字符与 shell 元字符。
+    const isRemoteSpec =
+      trimmed.startsWith("npm:") || /^(?:git:|https?:\/\/|ssh:\/\/|git@)/i.test(trimmed);
     if (
       trimmed.startsWith("-") ||
       trimmed.length > 512 ||
       hasControlChars(trimmed) ||
-      /\s/.test(trimmed) ||
+      (isRemoteSpec && /\s/.test(trimmed)) ||
       SHELL_META_RE.test(trimmed)
     ) {
       throw new Error(`Invalid package source: "${source ?? ""}"`);

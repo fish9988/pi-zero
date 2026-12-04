@@ -25,7 +25,10 @@ function toZCodeSlashCommand(def: PiSlashCommandDef, isZh: boolean): ZCodeSlashC
  * 严格返回 Pi 1.5.2 原生 24 条斜杠命令 + 实时 `get_commands`（扩展/Prompt/Skill）。
  * 绝不合并任何旧 ZCode 非 Pi 命令（如 `/goal`、`/vibe`、`/plan`、`/side`）。
  */
-export function usePiSlashCommands(workspacePath: string | null | undefined): ZCodeSlashCommand[] {
+export function usePiSlashCommands(
+  workspacePath: string | null | undefined,
+  workspaceIdentity?: string | null | undefined,
+): ZCodeSlashCommand[] {
   const services = useOptionalServices();
   const piService = services?.piConfigService;
   const { locale } = useZCodeIntl();
@@ -39,8 +42,16 @@ export function usePiSlashCommands(workspacePath: string | null | undefined): ZC
     }
     let cancelled = false;
     const load = () => {
+      // Bugfix 原因：透传 `workspaceIdentity`，避免虚拟项目或按 identity 建键的工作区在 Host 侧找不到活体 Pi 客户端。
+      const params =
+        workspacePath || workspaceIdentity
+          ? {
+              ...(workspacePath ? { workspacePath } : {}),
+              ...(workspaceIdentity ? { workspaceIdentity } : {}),
+            }
+          : undefined;
       void piService
-        .listSlashCommands(workspacePath ? { workspacePath } : undefined)
+        .listSlashCommands(params)
         .then((defs) => {
           if (!cancelled && defs.length > 0) {
             setLiveDefs(defs);
@@ -62,7 +73,7 @@ export function usePiSlashCommands(workspacePath: string | null | undefined): ZC
       cancelled = true;
       disposable.dispose();
     };
-  }, [piService, workspacePath]);
+  }, [piService, workspaceIdentity, workspacePath]);
 
   return useMemo(() => liveDefs.map((def) => toZCodeSlashCommand(def, isZh)), [isZh, liveDefs]);
 }
@@ -97,10 +108,16 @@ export type PiLocalSlashDispatch =
     }
   | { readonly kind: "reload" };
 
+export interface ParsePiLocalSlashOptions {
+  /** 当前工作区已注册的非内置/扩展斜杠命令名集合（小写、无前导 `/`），用于避免内置设置入口误抢占同名插件命令（如 `/mcp`）。 */
+  readonly extensionCommandNames?: ReadonlySet<string> | undefined;
+}
+
 /** 解析由前端 Pi 生态直接承接的斜杠命令（不含 attachments）。 */
 export function parsePiLocalSlashCommand(
   content: string,
   hasAttachments = false,
+  options?: ParsePiLocalSlashOptions,
 ): PiLocalSlashDispatch | null {
   if (hasAttachments) return null;
   const trimmed = content.trim();
@@ -149,6 +166,11 @@ export function parsePiLocalSlashCommand(
     case "logout":
       return { kind: "settings", section: "pi-credentials" };
     case "mcp":
+      // Bugfix 原因：携带参数的 `/mcp <args>` 或已安装扩展插件注册了 `/mcp`（如 pi-mcp-adapter）时，
+      // 应透传给 Pi RPC 执行，而非无条件劫持打开设置页。
+      if (args.length > 0 || options?.extensionCommandNames?.has("mcp")) {
+        return null;
+      }
       return { kind: "settings", section: "pi-mcp-tools" };
     case "hotkeys":
       return { kind: "settings", section: "pi-keybindings-network" };

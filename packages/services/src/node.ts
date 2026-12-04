@@ -60,6 +60,7 @@ import {
   disposeAllPiProcesses,
   disposeAllPiProcessesAndWait,
   normalizeWorkspacePathKey,
+  resolveDefaultManagedRuntimeDir,
   resolvePiAgentDir,
 } from "#src/pi-runtime/index.js";
 import {
@@ -2391,7 +2392,10 @@ export function createLocalServices(options: {
   // 删除需要改由 main 跨 Host 协调（docs/git/worktree.md §8.3）。
   const worktreeRemovalGate = createWorktreeRemovalGate();
   // Pi Zero 原生引擎：固定直连 Pi RPC 适配器，已移除退役的旧版 ZCode 引擎回退分支。
-  const piModelCatalog = new PiModelCatalog();
+  // Bugfix 原因：统一解析受管 Pi 运行时目录并同时注入 PiModelCatalog / PiAgentService / PiConfigService，
+  // 避免 Windows 仅安装受管运行时出现“设置显示健康但对话与模型目录找不到 pi”的分叉。
+  const managedPiRuntimeDir = resolveDefaultManagedRuntimeDir();
+  const piModelCatalog = new PiModelCatalog({ managedRuntimeDir: managedPiRuntimeDir });
   const effectiveModelSelection = createPiAugmentedModelSelectionService(
     providerRuntime.modelSelection,
     piModelCatalog,
@@ -2414,6 +2418,7 @@ export function createLocalServices(options: {
   };
   const piAgentService = createPiAgentService({
     catalog: piModelCatalog,
+    managedRuntimeDir: managedPiRuntimeDir,
     prepareSessionCreation,
     gitCheckpointService,
     isBuiltinAskQuestionEnabled: async () =>
@@ -2442,6 +2447,7 @@ export function createLocalServices(options: {
   const piConfigService = createPiConfigService({
     catalog: piModelCatalog,
     agentService: piAgentService,
+    managedRuntimeDir: managedPiRuntimeDir,
   });
   const effectiveProviderSettings = createPiSyncedProviderSettingsService({
     base: providerRuntime.providerSettings,

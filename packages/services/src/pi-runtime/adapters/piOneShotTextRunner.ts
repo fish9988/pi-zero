@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
+import { StringDecoder } from "node:string_decoder";
 import type { ZCodeWorkspaceGenerateTextResult } from "@zcode/shared";
 import { redactAgentDiagnosticSecrets } from "@zcode/shared/agent-crash-diagnostic";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
@@ -92,7 +93,14 @@ export async function runPiWorkspaceGenerateText(
   if (reasoningLevel && VALID_THINKING_LEVELS.has(reasoningLevel)) {
     args.push("--thinking", reasoningLevel);
   }
-  args.push("--", prompt);
+  const effectivePlatform = options.platform ?? process.platform;
+  // Bugfix 原因：Windows `CreateProcessW` 命令行上限为 32,767 字符，大 diff / 长对话 prompt 直接放 argv 会触发 ENAMETOOLONG / 参数截断；
+  // 上游 Pi CLI 在 `-p` 模式下原生支持从管道 stdin 读取提示词，超阈值时经 stdin 安全投递。
+  const stdinThreshold = effectivePlatform === "win32" ? 4_000 : 16_000;
+  const passPromptViaStdin = prompt.length > stdinThreshold;
+  if (!passPromptViaStdin) {
+    args.push("--", prompt);
+  }
 
   const cwd =
     params.workspacePath && existsSync(params.workspacePath) ? params.workspacePath : os.tmpdir();
@@ -106,9 +114,15 @@ export async function runPiWorkspaceGenerateText(
     const child = spawn(launch.command, args, {
       cwd,
       env: { ...(options.env ?? process.env), ...launch.env },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [passPromptViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    if (passPromptViaStdin && child.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(prompt, "utf8");
+    }
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -152,11 +166,11 @@ export async function runPiWorkspaceGenerateText(
     }, timeoutMs);
     timer.unref?.();
 
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += stdoutDecoder.write(chunk);
     });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr += chunk;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += stderrDecoder.write(chunk);
       if (stderr.length > 4_096) stderr = stderr.slice(-4_096);
     });
     child.once("error", (err) => {
@@ -168,6 +182,8 @@ export async function runPiWorkspaceGenerateText(
     child.once("close", (code) => {
       if (settled) return;
       settled = true;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       cleanup();
       if ((code ?? 1) === 0) {
         resolve(redactAgentDiagnosticSecrets(stdout.trim()));

@@ -39,6 +39,10 @@ import {
   resolvePiSettingsFilePath,
 } from "./piSettingsStore.js";
 import { listPiPromptTemplates, listPiSkills } from "./piSkillsPromptsStore.js";
+import {
+  scanPiDiskExtensionsAndPackages,
+  type PiDiskSlashCommandEntry,
+} from "./piExtensionStaticScanner.js";
 
 export {
   deletePiMcpServer,
@@ -320,36 +324,58 @@ export async function readPiResourcesSnapshot(
 }
 
 /**
- * 直接从磁盘读取已启用的 Skills（`/skill:<name>`）与 Prompt 模板（`/<name>`）斜杠命令，
- * 零子进程开销，用于空闲/草稿工作区替代冷启动 `pi --mode rpc --no-session`。
+ * 直接从磁盘读取已启用的 Skills（`/skill:<name>`）、Prompt 模板（`/<name>`）与静态扫描的扩展/插件包斜杠命令，
+ * 零子进程开销，用于空闲/草稿工作区及 `PiModelCatalog` 探测前的即时兜底，同时返回被禁用的内置命令名集合。
  */
 export async function readPiDiskSlashCommandEntries(
   agentDir: string,
   workspacePath?: string | null,
-): Promise<
-  Array<{
-    readonly name: string;
-    readonly description?: string | undefined;
-    readonly source: "skill" | "prompt";
-  }>
-> {
+  options?: {
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly env?: NodeJS.ProcessEnv | undefined;
+  },
+): Promise<{
+  readonly entries: PiDiskSlashCommandEntry[];
+  readonly disabledBuiltins: ReadonlySet<string>;
+}> {
+  const platform = options?.platform ?? process.platform;
   const [globalSettings, projectSettings, skills, prompts] = await Promise.all([
     readPiJsonObject(resolvePiSettingsFilePath(agentDir, "global"), false),
     workspacePath?.trim()
       ? readPiJsonObject(resolvePiSettingsFilePath(agentDir, "project", workspacePath), false)
       : Promise.resolve(null),
-    listPiSkills(agentDir, workspacePath),
+    listPiSkills(agentDir, workspacePath, undefined, platform, options?.env),
     listPiPromptTemplates(agentDir, workspacePath),
   ]);
   const rawSkillCmds =
     projectSettings?.data["enableSkillCommands"] ?? globalSettings.data["enableSkillCommands"];
   const enableSkillCommands = typeof rawSkillCmds === "boolean" ? rawSkillCmds : true;
 
-  const entries: Array<{
-    readonly name: string;
-    readonly description?: string | undefined;
-    readonly source: "skill" | "prompt";
-  }> = [];
+  const builtinState = new Map<PiBuiltinExtensionId, boolean>(
+    PI_BUILTIN_EXTENSIONS.map((id) => [id, true]),
+  );
+  applyBuiltinTokens(builtinState, stringArray(globalSettings.data, "extensions"));
+  if (projectSettings) {
+    applyBuiltinTokens(builtinState, stringArray(projectSettings.data, "extensions"));
+  }
+  const disabledBuiltins = new Set<string>();
+  for (const [id, enabled] of builtinState) {
+    if (!enabled) {
+      disabledBuiltins.add(id.replace(/^builtin:/, "").toLowerCase());
+    }
+  }
+
+  const staticExtAndPkgEntries = await scanPiDiskExtensionsAndPackages({
+    agentDir,
+    workspacePath,
+    globalSettings: globalSettings.data,
+    projectSettings: projectSettings?.data ?? null,
+    enableSkillCommands,
+    platform,
+    env: options?.env,
+  }).catch(() => [] as PiDiskSlashCommandEntry[]);
+
+  const entries: PiDiskSlashCommandEntry[] = [...staticExtAndPkgEntries];
   if (enableSkillCommands) {
     for (const skill of skills) {
       if (!skill.enabled) continue;
@@ -367,5 +393,5 @@ export async function readPiDiskSlashCommandEntries(
       source: "prompt",
     });
   }
-  return entries;
+  return { entries, disabledBuiltins };
 }

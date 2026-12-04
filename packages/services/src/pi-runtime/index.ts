@@ -98,7 +98,9 @@ export {
   getTestPiOverride,
   parsePiCmdShim,
   probePiVersion,
+  resolveDefaultManagedRuntimeDir,
   resolvePiAgentDir,
+  resolvePiHomeDir,
   setTestPiOverride,
 } from "#src/pi-runtime/adapters/piDiscover.js";
 

@@ -13,6 +13,7 @@ import type { PiAgentService, PiLiveSessionSettingsPatch } from "#src/pi-runtime
 import {
   discoverPi,
   getPiSessionExtensionUiSnapshot,
+  normalizeWorkspacePathKey,
   resolvePiAgentDir,
   subscribePiExtensionUiState,
   type PiModelCatalog,
@@ -59,8 +60,10 @@ import {
   writePiModelDefaults,
 } from "./piSettingsStore.js";
 
-// 长 TTL + 变更事件显式失效 + 并发请求合并，彻底消除空闲态 15 秒轮询冷启动开销。
+// 长 TTL + 变更事件显式失效 + 并发请求合并，彻底消除空闲态 15 秒轮询冷启动开销；
+// 当活体客户端与目录全局种子均尚未就绪时使用短 TTL，避免不完整的冷启动结果锁死 `/` 菜单 5 分钟。
 const SLASH_CACHE_TTL_MS = 5 * 60_000;
+const SLASH_UNHYDRATED_CACHE_TTL_MS = 5_000;
 
 function buildLiveSessionSettingsPatch(
   key: string,
@@ -110,10 +113,31 @@ export function createPiConfigService(
     if (!disposed) changeEmitter.fire({ area: "extensionUi", sessionId });
   });
 
-  const getAgentDir = (): string => resolvePiAgentDir(options.env);
+  const getAgentDir = (): string => resolvePiAgentDir(options.env, platform);
   const emitChange = (area: PiConfigChangeEvent["area"]): void => {
     if (!disposed) changeEmitter.fire({ area });
   };
+  let lastCatalogCommandSig = JSON.stringify(
+    (options.catalog?.getSnapshot().commands ?? []).map((c) => `${c.source}:${c.name}`),
+  );
+  // Bugfix 原因：`PiModelCatalog` 首次探测或活体 `PiRpcClient` 首次连上/`/reload` 重启后，
+  // 必须立即使 `slashCache` 失效并广播 `resources` 变更，确保前端 `/` 菜单立刻呈现插件与扩展命令。
+  const catalogSub = options.catalog?.onDidChange((snapshot) => {
+    if (disposed) return;
+    const nextSig = JSON.stringify(
+      (snapshot.commands ?? []).map((c) => `${c.source}:${c.name}`),
+    );
+    if (nextSig !== lastCatalogCommandSig) {
+      lastCatalogCommandSig = nextSig;
+      invalidateSlashCache();
+      emitChange("resources");
+    }
+  });
+  const unsubDynamicCommands = options.agentService?.onDynamicCommandsChanged?.(() => {
+    if (disposed) return;
+    invalidateSlashCache();
+    emitChange("resources");
+  });
   const refreshCatalogQuietly = (): void => {
     if (!options.catalog || disposed) return;
     void options.catalog.refresh().catch(() => undefined);
@@ -446,7 +470,13 @@ export function createPiConfigService(
 
     async listSlashCommands(params) {
       const workspacePath = params?.workspacePath?.trim() || undefined;
-      const cacheKey = workspacePath || "__global__";
+      const workspaceIdentity = params?.workspaceIdentity?.trim() || undefined;
+      // Bugfix 原因：Windows 盘符大小写（`c:\Repo` vs `C:\Repo\`）与斜杠方向差异会导致同一工作区命中不同缓存键；
+      // 优先以 `workspaceIdentity` 分桶，否则使用平台归一化工作区路径。
+      const normalizedWorkspaceKey = workspacePath
+        ? normalizeWorkspacePathKey(workspacePath, platform)
+        : "";
+      const cacheKey = workspaceIdentity || normalizedWorkspaceKey || "__global__";
       const now = Date.now();
       const cached = slashCache.get(cacheKey);
       if (!params?.refresh && cached && cached.expiresAt > now) {
@@ -458,12 +488,20 @@ export function createPiConfigService(
       }
       const startEpoch = slashEpoch;
       const loadPromise = (async () => {
-        const [diskEntries, dynamicRaw] = await Promise.all([
-          readPiDiskSlashCommandEntries(getAgentDir(), workspacePath).catch(() => []),
-          options.agentService?.listDynamicCommands?.(workspacePath).catch(() => []) ??
-            Promise.resolve([]),
+        const [diskResult, dynamicRaw] = await Promise.all([
+          readPiDiskSlashCommandEntries(getAgentDir(), workspacePath, {
+            platform,
+            env: options.env,
+          }).catch(() => ({ entries: [], disabledBuiltins: new Set<string>() })),
+          options.agentService
+            ?.listDynamicCommands?.(workspacePath, workspaceIdentity)
+            .catch(() => []) ?? Promise.resolve([]),
         ]);
-        const liveMapped = (dynamicRaw ?? []).map((cmd) => {
+        const mapDynamicCommand = (cmd: {
+          readonly name: string;
+          readonly description?: string | undefined;
+          readonly source: string;
+        }) => {
           const source: "skill" | "prompt" | "extension" =
             cmd.source === "skill" ? "skill" : cmd.source === "prompt" ? "prompt" : "extension";
           return {
@@ -471,11 +509,21 @@ export function createPiConfigService(
             description: cmd.description,
             source,
           };
-        });
-        const merged = mergePiSlashCommands([...liveMapped, ...diskEntries]);
+        };
+        const liveMapped = (dynamicRaw ?? []).map(mapDynamicCommand);
+        const catalogSnap = options.catalog?.getSnapshot();
+        const catalogMapped = (catalogSnap?.commands ?? []).map(mapDynamicCommand);
+        const merged = mergePiSlashCommands(
+          [...liveMapped, ...catalogMapped, ...diskResult.entries],
+          { disabledBuiltins: diskResult.disabledBuiltins },
+        );
+        const hasAuthoritativeDynamicSource =
+          liveMapped.length > 0 || catalogSnap?.commandsProbed === true;
         if (!disposed && slashEpoch === startEpoch) {
           slashCache.set(cacheKey, {
-            expiresAt: Date.now() + SLASH_CACHE_TTL_MS,
+            expiresAt:
+              Date.now() +
+              (hasAuthoritativeDynamicSource ? SLASH_CACHE_TTL_MS : SLASH_UNHYDRATED_CACHE_TTL_MS),
             commands: merged,
           });
         }
@@ -510,6 +558,8 @@ export function createPiConfigService(
     dispose() {
       disposed = true;
       unsubExtensionUi();
+      catalogSub?.dispose();
+      unsubDynamicCommands?.();
       invalidateSlashCache();
       changeEmitter.dispose();
     },

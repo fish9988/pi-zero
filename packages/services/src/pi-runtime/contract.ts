@@ -221,8 +221,18 @@ export type PiAgentService = IZCodeAgentService & {
   getSessionFilePath?(workspacePath: string, sessionId: string): Promise<string | null>;
   /** 内部协作辅助：在安全停掉子进程并截断 `.jsonl` 后重新水合会话控制器。 */
   reloadSessionAfterRewind?(workspacePath: string, sessionId: string): Promise<void>;
-  /** 内部协作辅助：向活跃或临时 Pi 进程拉取动态 `get_commands` 列表。 */
-  listDynamicCommands?(workspacePath?: string): Promise<PiCommandInfo[]>;
+  /** 内部协作辅助：向活跃 Pi 进程拉取动态 `get_commands` 列表（透传 workspaceIdentity 并兼容 Windows 路径归一化）。 */
+  listDynamicCommands?(
+    workspacePath?: string,
+    workspaceIdentity?: string,
+  ): Promise<PiCommandInfo[]>;
+  /** 内部协作辅助：当任意会话首次连上活体 Pi RPC 客户端或完成 `/reload` 重启时广播，供斜杠命令缓存即时失效。 */
+  onDynamicCommandsChanged?(
+    listener: (event: {
+      readonly workspacePath?: string | undefined;
+      readonly workspaceIdentity?: string | undefined;
+    }) => void,
+  ): () => void;
   /** 内部协作辅助：扫描全部磁盘 `~/.pi/agent/sessions` 与内存活跃 Pi 会话，供项目/任务目录统一索引。 */
   listAllPiSessions?(): Promise<readonly PiDiscoveredSessionRecord[]>;
   /** 内部协作辅助：监听 `~/.pi/agent/sessions` 磁盘变更及内存 Pi 会话发布/删除，返回幂等清理函数。 */

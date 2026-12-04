@@ -38,6 +38,7 @@ export interface PiSessionControllerCallbacks {
   onSessionDeleted(sessionId: string): void;
   onVirtualSubagentSessionsUpdated?(payloads: readonly VirtualSubagentSessionPayload[]): void;
   onProcessActivityChanged?(): void;
+  onLiveClientReady?(): void;
 }
 
 export type PiExecutionMode = "build" | "plan";

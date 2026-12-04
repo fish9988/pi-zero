@@ -17,7 +17,11 @@ import type {
   WorkspaceConfigSelectValue,
   WorkspaceConfigState,
 } from "@zcode/shared/zcode-protocol-v4";
-import type { PiModelInfo, PiThinkingLevel } from "#src/pi-runtime/domain/piRpcTypes.js";
+import type {
+  PiCommandInfo,
+  PiModelInfo,
+  PiThinkingLevel,
+} from "#src/pi-runtime/domain/piRpcTypes.js";
 
 export type PiThinkingLevelMap = Readonly<Record<string, string | null | undefined>>;
 
@@ -31,6 +35,8 @@ export interface PiModelCatalogSnapshot {
   readonly models: readonly PiModelInfo[];
   readonly defaultModel?: PiModelInfo | undefined;
   readonly defaultThinkingLevel?: string | undefined;
+  readonly commands?: readonly PiCommandInfo[] | undefined;
+  readonly commandsProbed?: boolean | undefined;
   readonly available: boolean;
 }
 

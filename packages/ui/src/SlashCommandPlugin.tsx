@@ -146,6 +146,7 @@ function useSlashTriggerListener(
 
 export function SlashCommandPlugin({
   workspacePath,
+  workspaceIdentity,
   container,
   disabled = false,
   excludedCommandNames,
@@ -155,7 +156,7 @@ export function SlashCommandPlugin({
   const { intl } = useZCodeIntl();
   const [activeTrigger, setActiveTrigger] = useState<ActivePromptInputTrigger | null>(null);
   // 严格使用 Pi 1.5.2 原生 24 条斜杠命令 + 实时 get_commands（扩展/Prompt/Skill），绝不混入旧版 ZCode 非 Pi 命令。
-  const commands = usePiSlashCommands(workspacePath);
+  const commands = usePiSlashCommands(workspacePath, workspaceIdentity);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const dismissedSignatureRef = useRef<string | null>(null);
   const activeSignatureRef = useRef<string | null>(null);

@@ -31,8 +31,8 @@ const logger = createServiceLogger("pi-inline-bash");
 
 export async function executePiInlineBashCommand(
   host: PiInlineBashCommandHost,
-  envelope: CommandEnvelope,
-  payload: CommandPayloadMap["sendText"],
+  envelope: Pick<CommandEnvelope, "commandId" | "clientId" | "inputOrigin">,
+  payload: Pick<CommandPayloadMap["sendText"], "text" | "inputOrigin">,
   parsed: ParsedPiInlineBashCommand,
 ): Promise<CommandAck> {
   const { projector } = host;

@@ -9,6 +9,7 @@ export {
   parsePiLocalSlashCommand,
   resolvePiThinkingLevelArg,
   usePiSlashCommands,
+  type ParsePiLocalSlashOptions,
   type PiLocalSlashDispatch,
   type PiLocalSlashSettingsSection,
 } from "./usePiSlashCommands.js";

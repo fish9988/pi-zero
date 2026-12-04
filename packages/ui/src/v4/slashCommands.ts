@@ -26,6 +26,8 @@ export type V4VisibleSlashCommand =
 
 export interface V4VisibleSlashCommandParseOptions {
   contextAttachmentCount?: number;
+  /** Pi 运行时不含旧版 ZCode Goal 命令，禁用 `/goal`/`/target` 拦截以避免劫持同名扩展斜杠命令。 */
+  disableGoalCommands?: boolean;
 }
 
 export interface SelectionSideSlashCommand {
@@ -64,7 +66,7 @@ export function parseV4VisibleSlashCommand(
       ? { kind: "compact", instructions: args, displayText }
       : { kind: "compact", displayText };
   }
-  if (commandName !== "goal" && commandName !== "target") {
+  if (options.disableGoalCommands || (commandName !== "goal" && commandName !== "target")) {
     return null;
   }
   if (!args) return { kind: "emptyGoal", displayText };

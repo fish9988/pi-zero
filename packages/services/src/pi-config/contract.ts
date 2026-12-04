@@ -47,6 +47,7 @@ export interface IPiConfigService {
   }): Promise<PiLocalUsageSummary>;
   listSlashCommands(params?: {
     readonly workspacePath?: string | undefined;
+    readonly workspaceIdentity?: string | undefined;
     readonly refresh?: boolean | undefined;
   }): Promise<PiSlashCommandDef[]>;
   runSessionAction(op: PiSessionEcosystemAction): Promise<PiSessionEcosystemResult>;

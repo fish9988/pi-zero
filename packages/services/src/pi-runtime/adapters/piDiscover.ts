@@ -46,15 +46,70 @@ export function getTestPiOverride(): string | null {
   return testPiOverride;
 }
 
-/** 解析 Pi 配置根目录：优先 `PI_CODING_AGENT_DIR`，否则 `~/.pi/agent`。只计算路径不落盘。 */
-export function resolvePiAgentDir(env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * 跨平台解析用户主目录：
+ * Windows 下与 Node `os.homedir()` 及上游 Pi CLI 保持一致，优先读取 `USERPROFILE`（忽略 Git Bash / MSYS2 注入的 POSIX `/c/...` 形式 `HOME`）。
+ */
+export function resolvePiHomeDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    // Bugfix 原因：Windows 下 Git Bash / MSYS2 / Cygwin 常设置 POSIX 风格或独立的 `HOME`，
+    // 若优先于 `USERPROFILE`，会导致 `resolvePiAgentDir` 与真实 `pi` CLI 读取不同目录，丢失全部设置/技能/扩展命令。
+    const userProfile = env["USERPROFILE"]?.trim();
+    if (userProfile) return userProfile;
+    const homeDrive = env["HOMEDRIVE"]?.trim();
+    const homePath = env["HOMEPATH"]?.trim();
+    if (homeDrive && homePath) return `${homeDrive}${homePath}`;
+    const rawHome = env["HOME"]?.trim();
+    if (rawHome && !rawHome.startsWith("/")) return rawHome;
+    return os.homedir();
+  }
+  return env["HOME"]?.trim() || env["USERPROFILE"]?.trim() || os.homedir();
+}
+
+function expandLeadingTilde(
+  rawPath: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string {
+  const trimmed = rawPath.trim();
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  if (trimmed === "~") return resolvePiHomeDir(env, platform);
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return pathApi.join(resolvePiHomeDir(env, platform), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+/** 解析受管隔离 Pi 运行时默认目录（Windows: `%LOCALAPPDATA%\zcode-pi-runtime`，POSIX: `~/.pi-zero/pi-runtime`）。 */
+export function resolveDefaultManagedRuntimeDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    const localAppData =
+      env["LOCALAPPDATA"]?.trim() ||
+      path.win32.join(resolvePiHomeDir(env, platform), "AppData", "Local");
+    return path.win32.join(localAppData, "zcode-pi-runtime");
+  }
+  return path.posix.join(resolvePiHomeDir(env, platform), ".pi-zero", "pi-runtime");
+}
+
+/** 解析 Pi 配置根目录：优先 `PI_CODING_AGENT_DIR`（支持前导 `~` 展开），否则 `~/.pi/agent`。只计算路径不落盘。 */
+export function resolvePiAgentDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
   const explicit = env["PI_CODING_AGENT_DIR"]?.trim();
   if (explicit) {
-    return path.resolve(explicit);
+    return pathApi.resolve(expandLeadingTilde(explicit, env, platform));
   }
   const configDir = env["PI_CONFIG_DIR"]?.trim() || ".pi";
-  const home = env["HOME"]?.trim() || env["USERPROFILE"]?.trim() || os.homedir();
-  return path.join(home, configDir, "agent");
+  const home = resolvePiHomeDir(env, platform);
+  return pathApi.join(home, configDir, "agent");
 }
 
 function isPackagedAppRuntime(): boolean {
@@ -178,6 +233,61 @@ export function parsePiCmdShim(cmdPath: string, content: string): string | null 
   return path.win32.resolve(baseDir, expanded);
 }
 
+/**
+ * 解析 Scoop 等 Windows `.cmd` shim 中直接委托的 `.exe` 目标（排除 `node.exe`/`cmd.exe`）。
+ */
+function parsePiCmdExeTarget(cmdPath: string, content: string): string | null {
+  const baseDir = path.win32.dirname(cmdPath);
+  const exePattern = /"([^"\r\n]+?\.exe)"|([^\s"\r\n]+?\.exe)/gi;
+  for (const match of content.matchAll(exePattern)) {
+    const raw = match[1] ?? match[2];
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (lower.endsWith("node.exe") || lower.endsWith("cmd.exe")) continue;
+    const expanded = raw
+      .replace(/%~dp0[\\/]?/gi, `${baseDir}\\`)
+      .replace(/%dp0%[\\/]?/gi, `${baseDir}\\`);
+    return path.win32.isAbsolute(expanded)
+      ? path.win32.normalize(expanded)
+      : path.win32.resolve(baseDir, expanded);
+  }
+  return null;
+}
+
+/**
+ * Windows 下优先寻找真实 `node.exe` 执行 `cli.js`，避免 Electron 内置 Node ABI 与扩展原生 `.node`
+ * 冲突或子进程直接调用 `process.execPath` 误起桌面 GUI 窗口；找不到系统 `node.exe` 时回退 `ELECTRON_RUN_AS_NODE=1`。
+ */
+async function resolveWindowsNodeLaunch(
+  scriptPath: string,
+  shimDir: string,
+  searchDirs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<PiLaunch> {
+  const candidates: string[] = [path.win32.join(shimDir, "node.exe")];
+  for (const dir of searchDirs) {
+    candidates.push(path.win32.join(dir, "node.exe"));
+  }
+  const programFiles = env["ProgramFiles"]?.trim() || "C:\\Program Files";
+  candidates.push(path.win32.join(programFiles, "nodejs", "node.exe"));
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (await isRegularFile(candidate)) {
+      return {
+        command: candidate,
+        prefixArgs: [scriptPath],
+        env: {},
+        displayPath: scriptPath,
+      };
+    }
+  }
+  return makeNodeScriptLaunch(scriptPath, scriptPath);
+}
+
 function collectSearchDirs(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
@@ -205,7 +315,7 @@ function collectSearchDirs(
     pushDir(entry);
   }
 
-  const home = env["HOME"] ?? env["USERPROFILE"] ?? os.homedir();
+  const home = resolvePiHomeDir(env, platform);
   if (platform === "win32") {
     const appData =
       env["APPDATA"] ?? (home ? path.win32.join(home, "AppData", "Roaming") : undefined);
@@ -218,6 +328,7 @@ function collectSearchDirs(
       pushDir(path.win32.join(localAppData, "Volta", "bin"));
       pushDir(path.win32.join(localAppData, "Programs", "nodejs"));
     }
+    if (env["NVM_SYMLINK"] !== undefined) pushDir(env["NVM_SYMLINK"]);
     if (home) {
       pushDir(path.win32.join(home, ".local", "bin"));
       pushDir(path.win32.join(home, ".bun", "bin"));
@@ -235,7 +346,12 @@ function collectSearchDirs(
     pushDir("/usr/local/bin");
   }
 
-  const extraRuntimeDir = managedRuntimeDir ?? env["ZCODE_PI_RUNTIME_DIR"];
+  // Bugfix 原因：此前仅 `piConfigService` 默认使用受管运行时目录，`PiModelCatalog` 与 `createPiAgentService`
+  // 未透传 `managedRuntimeDir` 导致 Windows 仅安装受管 Pi 运行时在设置里显示健康但对话报找不到 pi。
+  const extraRuntimeDir =
+    managedRuntimeDir !== undefined
+      ? managedRuntimeDir
+      : (env["ZCODE_PI_RUNTIME_DIR"] ?? resolveDefaultManagedRuntimeDir(env, platform));
   if (extraRuntimeDir) {
     pushDir(extraRuntimeDir);
     const pathApi = platform === "win32" ? path.win32 : path.posix;
@@ -293,7 +409,11 @@ export async function discoverPi(options?: PiDiscoverOptions): Promise<PiLaunch 
           const content = await readFile(cmdPath, "utf8");
           const parsedJs = parsePiCmdShim(cmdPath, content);
           if (parsedJs !== null && (await isRegularFile(parsedJs))) {
-            return makeNodeScriptLaunch(parsedJs, parsedJs);
+            return await resolveWindowsNodeLaunch(parsedJs, dir, dirs, env);
+          }
+          const parsedExe = parsePiCmdExeTarget(cmdPath, content);
+          if (parsedExe !== null && (await isExecutableFile(parsedExe, platform))) {
+            return makeNativeLaunch(parsedExe);
           }
         } catch {
           // 读 shim 失败时继续检查同目录下已知 node_modules 布局。
@@ -302,7 +422,7 @@ export async function discoverPi(options?: PiDiscoverOptions): Promise<PiLaunch 
 
       const knownJs = await findKnownCliJs(dir, platform);
       if (knownJs !== null) {
-        return makeNodeScriptLaunch(knownJs, knownJs);
+        return await resolveWindowsNodeLaunch(knownJs, dir, dirs, env);
       }
     } else {
       const binPath = pathApi.join(dir, "pi");

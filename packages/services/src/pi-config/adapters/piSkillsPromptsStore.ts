@@ -3,10 +3,11 @@
  * - Skills 扫描、启停（`settings.json` `skills`）、文件夹导入与边界内安全删除；
  * - Prompts 模板（`prompts/*.md`）列表、原子保存与删除。
  */
+import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, stat, unlink } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { PiConfigScope, PiPromptTemplate, PiSkillEntry } from "@zcode/shared/pi-config";
+import { resolvePiHomeDir } from "#src/pi-runtime/index.js";
 import { deleteNestedValue, hasControlChars, stripBom } from "../domain/piConfigHelpers.js";
 import {
   atomicWritePiFile,
@@ -17,13 +18,30 @@ import {
 import { mutatePiSettingsJson, resolvePiSettingsFilePath } from "./piSettingsStore.js";
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const MAX_SKILL_SCAN_DEPTH = 4;
 
 function toPosix(p: string): string {
-  return p.split(path.sep).join("/");
+  // Bugfix 原因：跨平台同步的 `settings.json` 可能在 POSIX 或 Windows 间携带 `\`；
+  // 统一替换 `\` 为 `/` 而非仅拆 `path.sep`，确保 `-skills\foo` 与 Windows 路径在任意平台都能正确匹配。
+  return p.replace(/\\/g, "/");
 }
 
-function isInsideDir(child: string, parent: string): boolean {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
+function normalizeMatchPath(p: string, platform: NodeJS.Platform): string {
+  const posix = toPosix(p).replace(/\/+$/, "");
+  return platform === "win32" ? posix.toLowerCase() : posix;
+}
+
+function isInsideDir(
+  child: string,
+  parent: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const resolvedParent = path.resolve(parent);
+  const resolvedChild = path.resolve(child);
+  const rel = path.relative(
+    platform === "win32" ? resolvedParent.toLowerCase() : resolvedParent,
+    platform === "win32" ? resolvedChild.toLowerCase() : resolvedChild,
+  );
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
@@ -55,11 +73,40 @@ function parseSimpleFrontmatter(raw: string): {
   return { ...(name ? { name } : {}), ...(description ? { description } : {}), body };
 }
 
-async function scanSkillsDir(
+function findGitRepoRoot(startDir: string): string | null {
+  let current = path.resolve(startDir);
+  while (true) {
+    if (existsSync(path.join(current, ".git"))) return current;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function collectAncestorAgentsSkillsDirs(workspacePath: string): string[] {
+  const resolvedStart = path.resolve(workspacePath);
+  const gitRoot = findGitRepoRoot(resolvedStart);
+  const dirs: string[] = [];
+  let current = resolvedStart;
+  while (true) {
+    dirs.push(path.join(current, ".agents", "skills"));
+    if (gitRoot && current === gitRoot) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    // 无 `.git` 边界时最多向上走 1 层，避免越界扫到无关全局目录。
+    if (!gitRoot) break;
+    current = parent;
+  }
+  return dirs;
+}
+
+export async function scanSkillsDir(
   rootDir: string,
   scope: PiConfigScope,
   provider: "pi" | "agents",
+  depth = 0,
 ): Promise<Omit<PiSkillEntry, "enabled">[]> {
+  if (depth > MAX_SKILL_SCAN_DEPTH) return [];
   let entries;
   try {
     entries = await readdir(rootDir, { withFileTypes: true });
@@ -72,30 +119,57 @@ async function scanSkillsDir(
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const full = path.join(rootDir, entry.name);
     let isDir = entry.isDirectory();
+    let isFile = entry.isFile();
     if (entry.isSymbolicLink()) {
-      isDir = await stat(full)
-        .then((s) => s.isDirectory())
-        .catch(() => false);
+      const targetStat = await stat(full).catch(() => null);
+      isDir = targetStat?.isDirectory() ?? false;
+      isFile = targetStat?.isFile() ?? false;
+    }
+    if (isFile && depth === 0 && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== "skill.md") {
+      const raw = await readPiTextIfExists(full);
+      if (raw === null) continue;
+      const fm = parseSimpleFrontmatter(raw);
+      const fallbackDesc =
+        fm.body
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith("#")) ?? "";
+      out.push({
+        name: fm.name || entry.name.replace(/\.md$/i, ""),
+        description: fm.description || fallbackDesc,
+        scope,
+        provider,
+        filePath: full,
+        folderPath: rootDir,
+        removable: provider === "pi",
+      });
+      continue;
     }
     if (!isDir) continue;
     const skillMd = path.join(full, "SKILL.md");
     const raw = await readPiTextIfExists(skillMd);
-    if (raw === null) continue;
-    const fm = parseSimpleFrontmatter(raw);
-    const fallbackDesc =
-      fm.body
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => l && !l.startsWith("#")) ?? "";
-    out.push({
-      name: fm.name || entry.name,
-      description: fm.description || fallbackDesc,
-      scope,
-      provider,
-      filePath: skillMd,
-      folderPath: full,
-      removable: provider === "pi",
-    });
+    if (raw !== null) {
+      const fm = parseSimpleFrontmatter(raw);
+      const fallbackDesc =
+        fm.body
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith("#")) ?? "";
+      out.push({
+        name: fm.name || entry.name,
+        description: fm.description || fallbackDesc,
+        scope,
+        provider,
+        filePath: skillMd,
+        folderPath: full,
+        removable: provider === "pi",
+      });
+      continue;
+    }
+    const nested = await scanSkillsDir(full, scope, provider, depth + 1);
+    if (nested.length > 0) {
+      out.push(...nested);
+    }
   }
   return out;
 }
@@ -103,18 +177,22 @@ async function scanSkillsDir(
 export async function listPiSkills(
   agentDir: string,
   workspacePath?: string | null,
-  homeDir = os.homedir(),
+  homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
+  env?: NodeJS.ProcessEnv,
 ): Promise<PiSkillEntry[]> {
-  const [globalPi, globalAgents, projPi, projAgents, globalSettings, projSettings] =
+  const effectiveHome = homeDir ?? resolvePiHomeDir(env, platform);
+  const projectAgentsDirs = workspacePath?.trim()
+    ? collectAncestorAgentsSkillsDirs(workspacePath)
+    : [];
+  const [globalPi, globalAgents, projPi, projAgentsLists, globalSettings, projSettings] =
     await Promise.all([
       scanSkillsDir(path.join(agentDir, "skills"), "global", "pi"),
-      scanSkillsDir(path.join(homeDir, ".agents", "skills"), "global", "agents"),
+      scanSkillsDir(path.join(effectiveHome, ".agents", "skills"), "global", "agents"),
       workspacePath?.trim()
         ? scanSkillsDir(path.join(workspacePath, ".pi", "skills"), "project", "pi")
         : Promise.resolve([]),
-      workspacePath?.trim()
-        ? scanSkillsDir(path.join(workspacePath, ".agents", "skills"), "project", "agents")
-        : Promise.resolve([]),
+      Promise.all(projectAgentsDirs.map((dir) => scanSkillsDir(dir, "project", "agents"))),
       readPiJsonObject(resolvePiSettingsFilePath(agentDir, "global"), false),
       workspacePath?.trim()
         ? readPiJsonObject(resolvePiSettingsFilePath(agentDir, "project", workspacePath), false)
@@ -126,23 +204,36 @@ export async function listPiSkills(
     ...(projSettings ? stringArray(projSettings.data, "skills") : []),
   ];
 
-  const all = [...globalPi, ...globalAgents, ...projPi, ...projAgents];
+  // 去重（按规范化 filePath），防止祖先目录与全局 `.agents/skills` 重叠。
+  const seenFiles = new Set<string>();
+  const all: Omit<PiSkillEntry, "enabled">[] = [];
+  for (const item of [...globalPi, ...globalAgents, ...projPi, ...projAgentsLists.flat()]) {
+    const key = normalizeMatchPath(item.filePath, platform);
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    all.push(item);
+  }
   return all
     .map((skill) => {
       let enabled = true;
       const folderName = path.basename(skill.folderPath);
-      const posixFolder = toPosix(skill.folderPath);
+      const normFolder = normalizeMatchPath(skill.folderPath, platform);
+      const normSkillName = platform === "win32" ? skill.name.toLowerCase() : skill.name;
+      const normFolderName = platform === "win32" ? folderName.toLowerCase() : folderName;
+      const normRelSkills = `skills/${normFolderName}`;
       for (const raw of patterns) {
         const t = raw.trim();
         const isDisable = t.startsWith("-") || t.startsWith("!");
         const isEnable = t.startsWith("+");
         const pat = isDisable || isEnable ? t.slice(1).trim() : "";
         if (!pat) continue;
+        const normPat = normalizeMatchPath(pat, platform);
         if (
-          pat === skill.name ||
-          pat === folderName ||
-          pat === `skills/${folderName}` ||
-          toPosix(pat) === posixFolder
+          normPat === normSkillName ||
+          normPat === normFolderName ||
+          normPat === normRelSkills ||
+          normPat === normFolder ||
+          normFolder.endsWith(`/${normPat}`)
         ) {
           enabled = isEnable;
         }
@@ -217,7 +308,10 @@ export async function deletePiSkillFolder(input: {
   return listPiSkills(input.agentDir, input.workspacePath);
 }
 
-async function scanPromptsDir(dir: string, scope: PiConfigScope): Promise<PiPromptTemplate[]> {
+export async function scanPromptsDir(
+  dir: string,
+  scope: PiConfigScope,
+): Promise<PiPromptTemplate[]> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -227,8 +321,16 @@ async function scanPromptsDir(dir: string, scope: PiConfigScope): Promise<PiProm
   }
   const out: PiPromptTemplate[] = [];
   for (const entry of entries) {
-    if (entry.name.startsWith(".") || !entry.name.endsWith(".md") || !entry.isFile()) continue;
-    const raw = await readFile(path.join(dir, entry.name), "utf8").catch(() => null);
+    if (entry.name.startsWith(".") || !/\.md$/i.test(entry.name)) continue;
+    const fullPath = path.join(dir, entry.name);
+    let isFile = entry.isFile();
+    if (entry.isSymbolicLink()) {
+      isFile = await stat(fullPath)
+        .then((s) => s.isFile())
+        .catch(() => false);
+    }
+    if (!isFile) continue;
+    const raw = await readFile(fullPath, "utf8").catch(() => null);
     if (raw === null) continue;
     const fm = parseSimpleFrontmatter(raw);
     const firstLine =
@@ -239,7 +341,7 @@ async function scanPromptsDir(dir: string, scope: PiConfigScope): Promise<PiProm
     const description =
       fm.description || (firstLine.length > 60 ? `${firstLine.slice(0, 60)}...` : firstLine);
     out.push({
-      name: entry.name.slice(0, -3),
+      name: entry.name.replace(/\.md$/i, ""),
       scope,
       description,
       fileName: entry.name,

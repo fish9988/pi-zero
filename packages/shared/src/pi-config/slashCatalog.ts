@@ -196,18 +196,41 @@ export const PI_NATIVE_SLASH_COMMANDS: readonly PiSlashCommandDef[] = [
   },
 ];
 
-/** 合并 24 条 Pi 原生内置命令与实时 `get_commands`（扩展/Prompt/Skill），按名称去重（内置优先）。 */
+export interface MergePiSlashCommandsOptions {
+  /** 在 settings.json 中显式禁用的内置命令名（如禁用 `builtin:mcp` 后的 `"mcp"`），允许同名扩展命令接管。 */
+  readonly disabledBuiltins?: ReadonlySet<string> | undefined;
+}
+
+/** 合并 24 条 Pi 原生内置命令与实时 `get_commands`（扩展/Prompt/Skill），按名称去重（内置优先，但扩展可接管被禁用的内置命令及 `/mcp`）。 */
 export function mergePiSlashCommands(
   dynamicCommands: readonly {
     readonly name: string;
     readonly description?: string | undefined;
     readonly source: "extension" | "prompt" | "skill";
   }[],
+  options?: MergePiSlashCommandsOptions,
 ): PiSlashCommandDef[] {
+  // Bugfix 原因：当用户禁用 `builtin:mcp` 并安装 `pi-mcp-adapter` 等插件时，插件会注册同名 `/mcp` 扩展命令；
+  // 若内置表无条件抢占，插件 `/mcp` 会被静默吞掉且 UI 永远误判为内置设置入口。
+  const disabledBuiltins = new Set<string>(
+    [...(options?.disabledBuiltins ?? [])].map((name) => name.trim().toLowerCase()).filter(Boolean),
+  );
+  const extensionOverrideNames = new Set<string>();
+  for (const dyn of dynamicCommands) {
+    if (dyn.source !== "extension") continue;
+    const key = dyn.name.trim().replace(/^\/+/, "").toLowerCase();
+    if (!key) continue;
+    if (key === "mcp" || disabledBuiltins.has(key)) {
+      extensionOverrideNames.add(key);
+    }
+  }
+
   const seen = new Set<string>();
   const out: PiSlashCommandDef[] = [];
   for (const cmd of PI_NATIVE_SLASH_COMMANDS) {
-    seen.add(cmd.name.toLowerCase());
+    const key = cmd.name.toLowerCase();
+    if (extensionOverrideNames.has(key)) continue;
+    seen.add(key);
     for (const alias of cmd.aliases ?? []) {
       seen.add(alias.toLowerCase());
     }

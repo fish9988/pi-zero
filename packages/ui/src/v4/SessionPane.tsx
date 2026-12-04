@@ -342,6 +342,7 @@ import {
   PiConversationOverlays,
   subscribePiConversationAction,
   usePiAutoSmartRename,
+  usePiSlashCommands,
 } from "@/pi-conversation/index.js";
 import { usePiSubagentPreferences } from "@/settings/pi/index.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -745,6 +746,16 @@ export function SessionPane({
   } = useServices();
   const { intl, locale } = useZCodeIntl();
   const slashCommands = useSlashCommands(workspacePath, workspaceIdentity);
+  const piSlashCommands = usePiSlashCommands(workspacePath, workspaceIdentity);
+  const piCustomSlashNamesRef = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    piCustomSlashNamesRef.current = new Set(
+      piSlashCommands
+        .filter((cmd) => cmd.source === "custom")
+        .map((cmd) => normalizeSlashCommandValue(cmd.name).toLowerCase())
+        .filter(Boolean),
+    );
+  }, [piSlashCommands]);
   const baseWorkspaceServices = useBaseWorkspaceServices();
   const composerClientNamespace = useComposerClientNamespace();
   const composerProjectId = useZCodeSessionStore(
@@ -4180,12 +4191,16 @@ export function SessionPane({
       const readyAttachments = options?.attachments ?? [];
       const sharedContextRefs = options?.sharedContextRefs;
       const contextAttachmentCount = options?.contextAttachmentCount ?? 0;
+      // Bugfix 原因：Pi 运行时不承载旧版 ZCode Goal 命令，禁用 `/goal`/`/target` 拦截并透传已注册的自定义/扩展命令名集合，
+      // 防止插件自带的 `/mcp`、`/goal`、`/target` 等斜杠命令被前端本地拦截器劫持。
       const slashCommand = parseV4VisibleSlashCommand(text, readyAttachments, {
         contextAttachmentCount,
+        disableGoalCommands: Boolean(baseWorkspaceServices.piConfigService),
       });
       const piLocalSlash = parsePiLocalSlashCommand(
         text,
         readyAttachments.length > 0 || contextAttachmentCount > 0,
+        { extensionCommandNames: piCustomSlashNamesRef.current },
       );
       if (piLocalSlash) {
         void executePiLocalSlashCommand({

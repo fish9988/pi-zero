@@ -472,3 +472,105 @@ export async function syncPiLiveSessionSettingsAcrossWorkspaces(input: {
   }
   return applyPiLiveSessionSettingsPatch(clients, input.patch);
 }
+
+/**
+ * 在工作区桶注册表中按精确键或 Windows/路径归一化回退查找已有桶，同时严格保持不同 `workspaceIdentity` 隔离。
+ */
+export function findMatchingPiWorkspaceBucket(input: {
+  readonly workspaces: ReadonlyMap<string, PiWorkspaceBucket>;
+  readonly target: ZCodeAgentWorkspaceTarget;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly requireUnscopedForFallback?: boolean | undefined;
+}): PiWorkspaceBucket | undefined {
+  const direct = input.workspaces.get(resolveWorkspaceKey(input.target));
+  if (direct) return direct;
+  // Bugfix 原因：Windows 盘符大小写（`c:\Repo` vs `C:\Repo`）、斜杠方向、尾部斜杠差异，或桶按 `workspaceIdentity`
+  // 建键而调用方仅传 `{ workspacePath }` 时，精确 Map.get 会 miss；这里在不破坏不同 workspaceIdentity 隔离前提下按归一化路径回退匹配。
+  const targetIdentity = input.target.workspaceIdentity?.trim();
+  if (input.requireUnscopedForFallback && targetIdentity) return undefined;
+  const normalizedTarget = input.target.workspacePath?.trim()
+    ? normalizeWorkspacePathKey(input.target.workspacePath, input.platform)
+    : "";
+  if (!normalizedTarget) return undefined;
+  let fallbackWithIdentity: PiWorkspaceBucket | undefined;
+  for (const bucket of input.workspaces.values()) {
+    if (bucket.disposed) continue;
+    if (normalizeWorkspacePathKey(bucket.workspacePath, input.platform) !== normalizedTarget) {
+      continue;
+    }
+    if (targetIdentity) {
+      if (bucket.workspaceIdentity?.trim() === targetIdentity) return bucket;
+      continue;
+    }
+    if (!bucket.workspaceIdentity?.trim()) return bucket;
+    if (!input.requireUnscopedForFallback) fallbackWithIdentity ??= bucket;
+  }
+  return fallbackWithIdentity;
+}
+
+/** 在指定（或全部）工作区桶中查找任意存活 `PiRpcClient`。 */
+export function findLiveClientInWorkspaceBuckets(input: {
+  readonly workspaces: ReadonlyMap<string, PiWorkspaceBucket>;
+  readonly workspacePath?: string | undefined;
+  readonly workspaceIdentity?: string | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}): import("#src/pi-runtime/adapters/piRpcClient.js").PiRpcClient | null {
+  if (input.workspacePath?.trim() || input.workspaceIdentity?.trim()) {
+    const bucket = findMatchingPiWorkspaceBucket({
+      workspaces: input.workspaces,
+      target: {
+        workspacePath: input.workspacePath?.trim() ?? "",
+        ...(input.workspaceIdentity?.trim()
+          ? { workspaceIdentity: input.workspaceIdentity.trim() }
+          : {}),
+      },
+      platform: input.platform,
+    });
+    if (!bucket) return null;
+    for (const ctrl of bucket.sessions.values()) {
+      const client = ctrl.getLiveClient();
+      if (client) return client;
+    }
+    return null;
+  }
+  for (const bucket of input.workspaces.values()) {
+    for (const ctrl of bucket.sessions.values()) {
+      const client = ctrl.getLiveClient();
+      if (client) return client;
+    }
+  }
+  return null;
+}
+
+/** 从匹配工作区桶中移除并销毁指定会话，返回已知的 `.jsonl` 路径与受影响桶列表。 */
+export async function removeSessionFromWorkspaceBuckets(input: {
+  readonly workspaces: ReadonlyMap<string, PiWorkspaceBucket>;
+  readonly target: ZCodeAgentWorkspaceTarget;
+  readonly sessionId: string;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly emitRemoved: (bucket: PiWorkspaceBucket, sessionId: string) => void;
+}): Promise<{ readonly knownFile: string | null; readonly touchedCount: number }> {
+  let knownFile: string | null = null;
+  const direct = findMatchingPiWorkspaceBucket({
+    workspaces: input.workspaces,
+    target: input.target,
+    platform: input.platform,
+  });
+  const buckets = [
+    ...(direct ? [direct] : []),
+    ...[...input.workspaces.values()].filter(
+      (c) => c !== direct && (c.sessions.has(input.sessionId) || c.diskSessions.has(input.sessionId)),
+    ),
+  ];
+  for (const bucket of buckets) {
+    const controller = bucket.sessions.get(input.sessionId);
+    const disk = bucket.diskSessions.get(input.sessionId);
+    knownFile ??= controller?.getSessionFilePath() ?? disk?.file ?? null;
+    bucket.sessions.delete(input.sessionId);
+    bucket.diskSessions.delete(input.sessionId);
+    bucket.deletedSessionIds.add(input.sessionId);
+    if (controller) await controller.disposeAndWait();
+    input.emitRemoved(bucket, input.sessionId);
+  }
+  return { knownFile, touchedCount: buckets.length };
+}

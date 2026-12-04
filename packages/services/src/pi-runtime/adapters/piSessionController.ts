@@ -82,6 +82,8 @@ import {
   dispatchPiSendText,
   type PiSessionCommandHost,
 } from "#src/pi-runtime/adapters/piSessionCommands.js";
+import { parsePiInlineBashCommand } from "#src/pi-runtime/domain/piInlineBash.js";
+import { executePiInlineBashCommand } from "#src/pi-runtime/adapters/piInlineBashCommand.js";
 
 const logger = createServiceLogger("pi-session-controller");
 
@@ -336,6 +338,21 @@ export class PiSessionController {
         this.broadcastCommit(this.projector.applyConfigUpdate({ ...prev, mode: normalizedMode }));
       }
     }
+    // Bugfix 原因：草稿首条消息经 `createSession.firstInput` 走 `runFirstInput`，须同样识别 `!cmd` / `!!cmd` 内联 bash。
+    const parsedInlineBash = parsePiInlineBashCommand(
+      input.text,
+      input.attachments,
+      input.conversationQuotes,
+    );
+    if (parsedInlineBash) {
+      this.publishedToIndex = true;
+      return executePiInlineBashCommand(
+        this.createCommandHost(),
+        { commandId: input.commandId, clientId: input.clientId, inputOrigin: input.inputOrigin },
+        { text: input.text, inputOrigin: input.inputOrigin },
+        parsedInlineBash,
+      );
+    }
     // 首页首条提交采用“先发布+先回显+立即返回 ACK，后台异步拉起 Pi 并投递 prompt”，
     // 消除侧栏秒出但主界面原地等待 Pi 冷启动 1-2 秒才跳转的割裂感。
     return this.startFreshTurn(input, { nonBlocking: true });
@@ -568,6 +585,9 @@ export class PiSessionController {
       if (spawned.sessionFile) this.piSessionFile = spawned.sessionFile;
       this.attachClient(spawned.client);
       await this.hydrateFromClientState(spawned.client);
+      // Bugfix 原因：活体 PiRpcClient 首次就绪或重启完成后需通知上层使斜杠命令缓存失效，
+      // 避免空闲态生成的无扩展命令列表在 5 分钟 TTL 内锁死 `/` 菜单。
+      this.callbacks.onLiveClientReady?.();
       return spawned.client;
     })().finally(() => {
       if (this.spawnPromise === promise) this.spawnPromise = null;

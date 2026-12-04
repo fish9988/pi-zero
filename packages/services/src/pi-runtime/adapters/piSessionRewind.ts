@@ -3,7 +3,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { ModelSelection } from "@zcode/shared";
 import type { CommandAck, CommandPayloadMap, UserInputRow } from "@zcode/shared/zcode-protocol-v4";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
@@ -27,8 +28,49 @@ import type { PiRpcClient } from "#src/pi-runtime/adapters/piRpcClient.js";
 import type { PiTurnCheckpointManager } from "#src/pi-runtime/adapters/piTurnCheckpointManager.js";
 
 const logger = createServiceLogger("pi-session-rewind");
+const rewindWriteQueues = new Map<string, Promise<unknown>>();
 
-/** 按 userOrdinal 就地原子截断 Pi `.jsonl` 并重新水合（保留 `.rewound-*.bak` 备份）。 */
+function rewindQueueKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function enqueueRewindWrite<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  const key = rewindQueueKey(filePath);
+  const prev = rewindWriteQueues.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  rewindWriteQueues.set(key, settled);
+  void settled.finally(() => {
+    if (rewindWriteQueues.get(key) === settled) rewindWriteQueues.delete(key);
+  });
+  return next;
+}
+
+function isRetryableWindowsRename(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) return false;
+  return error.code === "EBUSY" || error.code === "EPERM" || error.code === "EACCES";
+}
+
+async function renameWithWindowsRetry(from: string, to: string): Promise<void> {
+  // Bugfix 原因：Windows 下杀毒软件/索引器/刚退出的 pi 子进程可能短暂占用 `.jsonl` 句柄，
+  // 直接 `rename` 易报 EBUSY/EPERM；此处与 `piAtomicFile` 对齐增加有限退避重试。
+  const delays = [15, 40, 100, 200];
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      if (attempt === delays.length || !isRetryableWindowsRename(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]!));
+    }
+  }
+}
+
+/** 按 userOrdinal 就地原子截断 Pi `.jsonl` 并重新水合（串行排队 + Windows EBUSY 重试 + `.rewound-*.bak` 备份）。 */
 export async function rewindPiSessionFileBeforeOrdinal(input: {
   readonly filePath: string;
   readonly sessionId: string;
@@ -37,17 +79,26 @@ export async function rewindPiSessionFileBeforeOrdinal(input: {
   readonly catalog: PiModelCatalog;
 }): Promise<HydratedPiSessionResult | null> {
   if (!existsSync(input.filePath)) return null;
-  const raw = await readFile(input.filePath, "utf8");
-  const computed = computePiJsonlRewindBeforeUserOrdinal(raw, input.userOrdinal);
-  if (!computed) return null;
-  const backupPath = `${input.filePath}.rewound-${Date.now()}.bak`;
-  await writeFile(backupPath, raw, "utf8").catch(() => {});
-  const tmpPath = `${input.filePath}.tmp-${randomUUID()}`;
-  await writeFile(tmpPath, computed.nextText, "utf8");
-  await rename(tmpPath, input.filePath);
+  const nextText = await enqueueRewindWrite(input.filePath, async () => {
+    const raw = await readFile(input.filePath, "utf8");
+    const computed = computePiJsonlRewindBeforeUserOrdinal(raw, input.userOrdinal);
+    if (!computed) return null;
+    const backupPath = `${input.filePath}.rewound-${Date.now()}.bak`;
+    await writeFile(backupPath, raw, "utf8").catch(() => {});
+    const tmpPath = `${input.filePath}.tmp-${randomUUID()}`;
+    try {
+      await writeFile(tmpPath, computed.nextText, "utf8");
+      await renameWithWindowsRetry(tmpPath, input.filePath);
+    } catch (error) {
+      await unlink(tmpPath).catch(() => {});
+      throw error;
+    }
+    return computed.nextText;
+  });
+  if (nextText === null) return null;
   const snap = input.catalog.getSnapshot();
   return hydratePiJsonlSession({
-    rawContent: computed.nextText,
+    rawContent: nextText,
     fallbackSessionId: input.sessionId,
     fallbackCwd: input.cwd,
     fallbackMtimeMs: Date.now(),

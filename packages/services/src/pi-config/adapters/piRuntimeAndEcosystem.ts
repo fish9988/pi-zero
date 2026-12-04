@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type {
   PiBtwRequest,
   PiBtwResult,
@@ -101,6 +102,7 @@ function validateExportHtmlTargetPath(
 export async function runPiBtwQuestion(
   request: PiBtwRequest,
   options: {
+    agentDir?: string | undefined;
     env?: NodeJS.ProcessEnv | undefined;
     platform?: NodeJS.Platform | undefined;
     managedRuntimeDir: string;
@@ -140,7 +142,12 @@ export async function runPiBtwQuestion(
   if (model && !model.startsWith("-") && !hasControlChars(model)) {
     args.push("--model", model);
   }
-  args.push("--", question);
+  const effectivePlatform = options.platform ?? process.platform;
+  const stdinThreshold = effectivePlatform === "win32" ? 4_000 : 16_000;
+  const passPromptViaStdin = question.length > stdinThreshold;
+  if (!passPromptViaStdin) {
+    args.push("--", question);
+  }
   const cwd =
     request.workspacePath && existsSync(request.workspacePath)
       ? request.workspacePath
@@ -149,10 +156,20 @@ export async function runPiBtwQuestion(
   return new Promise<PiBtwResult>((resolve) => {
     const child = spawn(launch.command, args, {
       cwd,
-      env: { ...(options.env ?? process.env), ...launch.env },
-      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...(options.env ?? process.env),
+        ...launch.env,
+        ...(options.agentDir ? { PI_CODING_AGENT_DIR: options.agentDir } : {}),
+      },
+      stdio: [passPromptViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    if (passPromptViaStdin && child.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(question, "utf8");
+    }
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -193,11 +210,11 @@ export async function runPiBtwQuestion(
     }, BTW_TIMEOUT_MS);
     timer.unref?.();
 
-    child.stdout.setEncoding("utf8").on("data", (c: string) => {
-      stdout += c;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += stdoutDecoder.write(chunk);
     });
-    child.stderr.setEncoding("utf8").on("data", (c: string) => {
-      stderr += c;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += stderrDecoder.write(chunk);
       if (stderr.length > 4_096) stderr = stderr.slice(-4_096);
     });
     child.on("error", (err) => {
@@ -212,6 +229,8 @@ export async function runPiBtwQuestion(
       });
     });
     child.on("close", (code) => {
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       const ok = (code ?? 1) === 0;
       done({
         id,
@@ -269,6 +288,7 @@ export async function executePiSessionEcosystemAction(
   }
   if (op.op === "btw") {
     const result = await runPiBtwQuestion(op.request, {
+      agentDir: deps.agentDir,
       env: deps.env,
       platform: deps.platform,
       managedRuntimeDir: deps.managedRuntimeDir,

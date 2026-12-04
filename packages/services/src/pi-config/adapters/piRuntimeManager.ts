@@ -3,7 +3,7 @@
  * 严禁 `shell: true`；绝不修改用户 PATH 上已安装的全局 `pi`；所有子进程登记至 `piProcessRegistry`。
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,9 +18,11 @@ import {
   discoverPi,
   formatRedactedPiError,
   getTestPiOverride,
+  parsePiCmdShim,
   probePiRpcHandshake,
   probePiVersion,
   registerActivePiProcess,
+  resolveDefaultManagedRuntimeDir,
   resolvePiAgentDir,
   unregisterActivePiProcess,
   type DisposablePiProcess,
@@ -32,20 +34,10 @@ import {
 } from "../domain/piLocalUsageAggregator.js";
 import { isEnoent } from "./piAtomicFile.js";
 
+export { resolveDefaultManagedRuntimeDir };
+
 const logger = createServiceLogger("pi-runtime-manager");
 const USAGE_SCAN_CONCURRENCY = 12;
-
-export function resolveDefaultManagedRuntimeDir(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  if (platform === "win32") {
-    const localAppData = env["LOCALAPPDATA"]?.trim() || path.join(os.homedir(), "AppData", "Local");
-    return path.join(localAppData, "zcode-pi-runtime");
-  }
-  const home = env["HOME"]?.trim() || os.homedir();
-  return path.join(home, ".pi-zero", "pi-runtime");
-}
 
 /** 检测本机/受管 Pi CLI 状态；`checkHealth` 为 true 时额外执行一次真实 RPC 握手探针。 */
 export async function inspectPiRuntimeStatus(options: {
@@ -54,7 +46,7 @@ export async function inspectPiRuntimeStatus(options: {
   managedRuntimeDir: string;
   checkHealth?: boolean | undefined;
 }): Promise<PiRuntimeStatus> {
-  const agentDir = resolvePiAgentDir(options.env);
+  const agentDir = resolvePiAgentDir(options.env, options.platform);
   const launch = await discoverPi({
     env: options.env,
     platform: options.platform,
@@ -125,20 +117,36 @@ export async function inspectPiRuntimeStatus(options: {
   };
 }
 
+function quoteCmdArg(arg: string): string {
+  if (!/[\s"&|<>^()]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
 /**
- * Windows 下避免 `shell: true` 且兼容 nvm / volta / scoop / fnm：
- * 依次查找 Electron 同级目录、ProgramFiles\nodejs 以及 `PATH` 中 `npm.cmd` 同级 `node_modules\npm\bin\npm-cli.js`。
+ * Windows 下避免裸 `spawn("npm", ..., { shell: false })` 触发 ENOENT/EINVAL（CVE-2024-27980），
+ * 兼容 nvm-windows / Volta / Scoop / fnm / mise：
+ * 1. 优先发现 `npm-cli.js`（含直接解析 `npm.cmd` shim），优先以系统 `node.exe`、次选 `ELECTRON_RUN_AS_NODE=1` 执行；
+ * 2. 若 PATH 中存在原生 `npm.exe`（如 Volta shim），直接以完整路径执行；
+ * 3. 若仅存在无法解出 `.js` 的 `npm.cmd`，通过 `%ComSpec% /d /s /c` 带转义参数安全兜底。
  */
-function resolveNpmCliLaunch(
+export function resolveNpmCliLaunch(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = process.env,
+  npmArgs: readonly string[] = [],
 ): {
   command: string;
-  prefixArgs: string[];
+  args: string[];
   env: NodeJS.ProcessEnv;
+  verbatimArgs?: boolean;
 } {
   if (platform === "win32") {
-    const candidates: string[] = [
+    const pathVar = env["PATH"] ?? env["Path"] ?? env["path"] ?? "";
+    const pathDirs = pathVar
+      .split(";")
+      .map((raw) => raw.trim().replace(/^"(.*)"$/, "$1").trim())
+      .filter(Boolean);
+
+    const cliJsCandidates: string[] = [
       path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
       path.join(
         env["ProgramFiles"] || "C:\\Program Files",
@@ -149,29 +157,67 @@ function resolveNpmCliLaunch(
         "npm-cli.js",
       ),
     ];
-    const pathVar = env["PATH"] ?? env["Path"] ?? env["path"] ?? "";
-    for (const rawDir of pathVar.split(";")) {
-      const dir = rawDir
-        .trim()
-        .replace(/^"(.*)"$/, "$1")
-        .trim();
-      if (!dir) continue;
-      if (existsSync(path.join(dir, "npm.cmd")) || existsSync(path.join(dir, "npm.exe"))) {
-        candidates.push(path.join(dir, "node_modules", "npm", "bin", "npm-cli.js"));
-        candidates.push(path.resolve(dir, "..", "node_modules", "npm", "bin", "npm-cli.js"));
+    let firstNpmExe: string | null = null;
+    let firstNpmCmd: string | null = null;
+    let firstNodeExe: string | null = null;
+
+    for (const dir of pathDirs) {
+      if (!firstNodeExe) {
+        const nodeCandidate = path.join(dir, "node.exe");
+        if (existsSync(nodeCandidate)) firstNodeExe = nodeCandidate;
+      }
+      const npmExe = path.join(dir, "npm.exe");
+      if (!firstNpmExe && existsSync(npmExe)) {
+        firstNpmExe = npmExe;
+      }
+      const npmCmd = path.join(dir, "npm.cmd");
+      if (existsSync(npmCmd)) {
+        firstNpmCmd ??= npmCmd;
+        try {
+          const parsed = parsePiCmdShim(npmCmd, readFileSync(npmCmd, "utf8"));
+          if (parsed) cliJsCandidates.push(parsed);
+        } catch {
+          // 忽略读 shim 失败，继续探测常规 node_modules 布局
+        }
+        cliJsCandidates.push(path.join(dir, "node_modules", "npm", "bin", "npm-cli.js"));
+        cliJsCandidates.push(path.resolve(dir, "..", "node_modules", "npm", "bin", "npm-cli.js"));
       }
     }
-    for (const cliJs of candidates) {
+
+    for (const cliJs of cliJsCandidates) {
       if (existsSync(cliJs)) {
+        if (firstNodeExe) {
+          return {
+            command: firstNodeExe,
+            args: [cliJs, ...npmArgs],
+            env: {},
+          };
+        }
         return {
           command: process.execPath,
-          prefixArgs: [cliJs],
+          args: [cliJs, ...npmArgs],
           env: { ELECTRON_RUN_AS_NODE: "1" },
         };
       }
     }
+
+    if (firstNpmExe) {
+      return { command: firstNpmExe, args: [...npmArgs], env: {} };
+    }
+
+    // Bugfix 原因：Node 20.12+/22+ 禁止 `shell: false` 直接拉起 `.cmd`（EINVAL），
+    // 当仅有 `npm.cmd` 且无法解出 `npm-cli.js` 时，通过 `%ComSpec% /d /s /c` 执行。
+    const cmdTarget = firstNpmCmd ?? "npm.cmd";
+    const comspec = env["ComSpec"]?.trim() || env["COMSPEC"]?.trim() || "cmd.exe";
+    const commandLine = `"${[quoteCmdArg(cmdTarget), ...npmArgs.map(quoteCmdArg)].join(" ")}"`;
+    return {
+      command: comspec,
+      args: ["/d", "/s", "/c", commandLine],
+      env: {},
+      verbatimArgs: true,
+    };
   }
-  return { command: "npm", prefixArgs: [], env: {} };
+  return { command: "npm", args: [...npmArgs], env: {} };
 }
 
 /** 仅在应用隔离的 `managedRuntimeDir` 中安装或升级 Pi，绝不修改用户 PATH 上的全局 `pi`。 */
@@ -183,16 +229,15 @@ export async function installOrUpgradeManagedPiRuntime(options: {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   await mkdir(options.managedRuntimeDir, { recursive: true });
-  const npm = resolveNpmCliLaunch(platform, env);
-  const args = [
-    ...npm.prefixArgs,
+  const npm = resolveNpmCliLaunch(platform, env, [
     "install",
     "--prefix",
     options.managedRuntimeDir,
     "--no-audit",
     "--no-fund",
     "@earendil-works/pi-coding-agent@latest",
-  ];
+  ]);
+  const args = npm.args;
 
   try {
     const output = await new Promise<string>((resolve, reject) => {
@@ -201,6 +246,7 @@ export async function installOrUpgradeManagedPiRuntime(options: {
         env: { ...env, ...npm.env },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        ...(npm.verbatimArgs ? { windowsVerbatimArguments: true } : {}),
       });
       const startedAtMs = Date.now();
       let combined = "";

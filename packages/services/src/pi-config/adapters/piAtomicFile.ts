@@ -20,9 +20,11 @@ function isRetryableRename(error: unknown): boolean {
   return error.code === "EBUSY" || error.code === "EPERM" || error.code === "EACCES";
 }
 
-/** 按规范化路径串行化文件读改写操作。 */
+/** 按规范化路径串行化文件读改写操作（Windows 下大小写不敏感归一）。 */
 export function enqueuePiFileWrite<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
-  const key = path.resolve(filePath);
+  // Bugfix 原因：Windows 盘符/目录大小写差异会导致同一文件落入两个不同写队列，丧失串行化保护。
+  const resolved = path.resolve(filePath);
+  const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
   const prev = fileQueues.get(key) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   const settled = next.then(

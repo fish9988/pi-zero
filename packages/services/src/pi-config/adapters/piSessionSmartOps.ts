@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import type {
   PiDeleteSessionMode,
@@ -216,7 +217,14 @@ export async function runPiSmartRename(
     args.push("--thinking", input.thinkingLevel);
   }
   const finalPrompt = buildSmartRenamePromptText(input.prompt, context);
-  args.push("--", finalPrompt);
+  const effectivePlatform = deps.platform ?? process.platform;
+  // Bugfix 原因：Windows 命令行上限 32KB 且 `exit` 事件可能早于 stdout 排空触发，且直接 `chunk.toString("utf8")`
+  // 会截断跨块中文 UTF-8 字节；超长 prompt 经 stdin 投递、监听 `close`、使用 `StringDecoder` 并透传 `PI_CODING_AGENT_DIR`。
+  const stdinThreshold = effectivePlatform === "win32" ? 4_000 : 16_000;
+  const passPromptViaStdin = finalPrompt.length > stdinThreshold;
+  if (!passPromptViaStdin) {
+    args.push("--", finalPrompt);
+  }
 
   const cwd =
     input.workspacePath && existsSync(input.workspacePath) ? input.workspacePath : os.tmpdir();
@@ -224,10 +232,20 @@ export async function runPiSmartRename(
   const rawOutput = await new Promise<string>((resolve, reject) => {
     const child = spawn(launch.command, args, {
       cwd,
-      env: { ...(deps.env ?? process.env), ...launch.env },
-      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...(deps.env ?? process.env),
+        ...launch.env,
+        PI_CODING_AGENT_DIR: deps.agentDir,
+      },
+      stdio: [passPromptViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    if (passPromptViaStdin && child.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(finalPrompt, "utf8");
+    }
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -261,10 +279,10 @@ export async function runPiSmartRename(
     timer.unref?.();
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      stdout += stdoutDecoder.write(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
+      stderr += stderrDecoder.write(chunk);
     });
     child.once("error", (err) => {
       if (settled) return;
@@ -272,9 +290,11 @@ export async function runPiSmartRename(
       cleanup();
       reject(new Error(formatRedactedPiError(err)));
     });
-    child.once("exit", (code) => {
+    child.once("close", (code) => {
       if (settled) return;
       settled = true;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       cleanup();
       if (code === 0 && stdout.trim()) {
         resolve(stdout.trim());

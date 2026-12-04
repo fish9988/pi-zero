@@ -489,10 +489,16 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
     },
 
     async restartSessionRuntime(params) {
-      const controller = hub.getWorkspace(params)?.sessions.get(params.sessionId);
+      const bucket = hub.getWorkspace(params);
+      const controller = bucket?.sessions.get(params.sessionId);
       if (!controller) return;
       await controller.stopRuntime();
       await controller.ensureReady();
+      // Bugfix 原因：`/reload` 重启会话运行时后显式广播动态命令变更，确保 `PiConfigService` 立即失效缓存并刷新 `/` 菜单。
+      hub.notifyDynamicCommandsChanged({
+        workspacePath: bucket?.workspacePath ?? params.workspacePath,
+        workspaceIdentity: bucket?.workspaceIdentity ?? params.workspaceIdentity,
+      });
     },
 
     onDynamicSessionLifecycle(params): Event<SessionLifecycleSnapshot> {
@@ -573,14 +579,18 @@ export function createPiAgentService(options: CreatePiAgentServiceOptions = {}):
       await hub.reloadSessionAfterRewind({ workspacePath }, sessionId);
     },
 
-    async listDynamicCommands(workspacePath) {
+    async listDynamicCommands(workspacePath, workspaceIdentity) {
       return probeDynamicPiCommands({
-        liveClient: hub.findLiveClientForWorkspace(workspacePath),
+        liveClient: hub.findLiveClientForWorkspace(workspacePath, workspaceIdentity),
         cwd: workspacePath,
         env: options.env,
         platform: options.platform,
         managedRuntimeDir: options.managedRuntimeDir,
       });
+    },
+
+    onDynamicCommandsChanged(listener) {
+      return hub.onDynamicCommandsChanged(listener);
     },
 
     async listAllPiSessions() {

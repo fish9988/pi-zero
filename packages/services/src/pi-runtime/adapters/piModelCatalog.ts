@@ -14,7 +14,11 @@ import { Emitter, type Event, type IDisposable } from "@zcode/rpc";
 import type { ModelSelectionView, ModelSelectionViewInput } from "@zcode/provider";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
 import type { IModelSelectionService } from "#src/model-provider/providerFacadeServices.js";
-import type { PiModelCatalogOptions, PiModelInfo } from "#src/pi-runtime/contract.js";
+import type {
+  PiCommandInfo,
+  PiModelCatalogOptions,
+  PiModelInfo,
+} from "#src/pi-runtime/contract.js";
 import {
   mergePiModelsIntoSelectionView,
   type PiModelCatalogSnapshot,
@@ -97,10 +101,12 @@ const CATALOG_PROBE_TIMEOUT_MS = 15_000;
 function catalogSignature(snapshot: PiModelCatalogSnapshot): string {
   return JSON.stringify({
     available: snapshot.available,
+    commandsProbed: snapshot.commandsProbed === true,
     defaultProvider: snapshot.defaultModel?.provider ?? "",
     defaultModelId: snapshot.defaultModel?.id ?? "",
     defaultThinkingLevel: snapshot.defaultThinkingLevel ?? "",
     models: snapshot.models.map((m) => `${m.provider}/${m.id}:${m.reasoning === true ? "r" : "n"}`),
+    commands: (snapshot.commands ?? []).map((c) => `${c.source}:${c.name}:${c.description ?? ""}`),
   });
 }
 
@@ -111,6 +117,8 @@ export class PiModelCatalog {
   private snapshot: PiModelCatalogSnapshot = Object.freeze({
     revision: 0,
     models: Object.freeze([]),
+    commands: Object.freeze([]),
+    commandsProbed: false,
     available: false,
   });
   private lastLoadedAt = 0;
@@ -132,6 +140,7 @@ export class PiModelCatalog {
     models: readonly PiModelInfo[];
     defaultModel?: PiModelInfo | undefined;
     defaultThinkingLevel?: string | undefined;
+    commands?: readonly PiCommandInfo[] | undefined;
   }): void {
     if (this.disposed || input.models.length === 0) return;
     this.lastLoadedAt = Date.now();
@@ -139,6 +148,9 @@ export class PiModelCatalog {
       models: input.models,
       defaultModel: input.defaultModel ?? input.models[0],
       defaultThinkingLevel: input.defaultThinkingLevel,
+      commands: input.commands ?? this.snapshot.commands,
+      commandsProbed:
+        input.commands !== undefined ? true : (this.snapshot.commandsProbed ?? false),
       available: true,
     });
   }
@@ -177,7 +189,7 @@ export class PiModelCatalog {
     if (this.disposed) return this.snapshot;
     this.lastLoadedAt = Date.now();
     if (!launch) {
-      this.updateSnapshot({ models: [], available: false });
+      this.updateSnapshot({ models: [], commands: [], commandsProbed: true, available: false });
       return this.snapshot;
     }
 
@@ -191,13 +203,17 @@ export class PiModelCatalog {
         defaultTimeoutMs: CATALOG_PROBE_TIMEOUT_MS,
       });
       if (this.disposed) return this.snapshot;
-      const [state, modelsResult, costMap] = await Promise.all([
+      // Bugfix 原因：ac88a9d4 取消斜杠命令冷启动子进程后，空闲工作区拿不到任何扩展/插件注册的 `/` 命令；
+      // 此处复用 PiModelCatalog 已拉起的短命 `--no-session` 进程并行抓取 `get_commands`，零额外子进程开销即可完成全局命令种子预热。
+      const [state, modelsResult, commandsResult, costMap] = await Promise.all([
         client.getState(),
         client.getAvailableModels(),
+        client.getCommands().catch(() => ({ commands: [] as PiCommandInfo[] })),
         readModelsJsonCostMap(this.options.env),
       ]);
       if (this.disposed) return this.snapshot;
       const rawModels = Array.isArray(modelsResult?.models) ? modelsResult.models : [];
+      const rawCommands = Array.isArray(commandsResult?.commands) ? commandsResult.commands : [];
       const models = enrichModelsWithCostMap(rawModels, costMap);
       const rawDefault = state.model ?? models[0];
       const defaultModel =
@@ -209,6 +225,8 @@ export class PiModelCatalog {
         models,
         defaultModel,
         defaultThinkingLevel: state.thinkingLevel,
+        commands: rawCommands,
+        commandsProbed: true,
         available: true,
       });
       return this.snapshot;
@@ -226,6 +244,8 @@ export class PiModelCatalog {
     models: readonly PiModelInfo[];
     defaultModel?: PiModelInfo | undefined;
     defaultThinkingLevel?: string | undefined;
+    commands?: readonly PiCommandInfo[] | undefined;
+    commandsProbed?: boolean | undefined;
     available: boolean;
   }): void {
     const candidate: PiModelCatalogSnapshot = Object.freeze({
@@ -233,6 +253,8 @@ export class PiModelCatalog {
       models: Object.freeze([...next.models]),
       ...(next.defaultModel ? { defaultModel: next.defaultModel } : {}),
       ...(next.defaultThinkingLevel ? { defaultThinkingLevel: next.defaultThinkingLevel } : {}),
+      commands: Object.freeze([...(next.commands ?? [])]),
+      commandsProbed: next.commandsProbed === true,
       available: next.available,
     });
     if (catalogSignature(candidate) === catalogSignature(this.snapshot)) {

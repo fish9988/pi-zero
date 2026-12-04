@@ -231,9 +231,32 @@ function decodeStrictBase64(dataBase64: string): Buffer {
   return Buffer.from(dataBase64, "base64");
 }
 
+function normalizeLocalPathForComparison(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function lookupAuthorizedLocalMime(
+  authorizedLocalRefs: ReadonlyMap<string, string> | undefined,
+  ref: string,
+): string | undefined {
+  if (!authorizedLocalRefs) return undefined;
+  const direct = authorizedLocalRefs.get(ref);
+  if (direct !== undefined) return direct;
+  if (process.platform !== "win32") return undefined;
+  // Bugfix 原因：Windows 盘符大小写或斜杠差异会导致本地附件授权表精确查找失败。
+  const normalizedTarget = normalizeLocalPathForComparison(ref);
+  for (const [key, mime] of authorizedLocalRefs) {
+    if (normalizeLocalPathForComparison(key) === normalizedTarget) {
+      return mime;
+    }
+  }
+  return undefined;
+}
+
 function isWithinDir(filePath: string, rootDir: string): boolean {
-  const resolvedRoot = resolve(rootDir);
-  const resolvedFile = resolve(filePath);
+  const resolvedRoot = normalizeLocalPathForComparison(rootDir);
+  const resolvedFile = normalizeLocalPathForComparison(filePath);
   return (
     resolvedFile === resolvedRoot ||
     resolvedFile.startsWith(resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`)
@@ -506,7 +529,7 @@ export class PiAttachmentStore {
       return { bytes: inline.bytes, mime: inline.mime };
     }
     if (isAbsolute(ref)) {
-      const authorizedMime = context?.authorizedLocalRefs?.get(ref);
+      const authorizedMime = lookupAuthorizedLocalMime(context?.authorizedLocalRefs, ref);
       const allowed = authorizedMime !== undefined || isWithinDir(ref, this.storageDir);
       if (!allowed) throw new Error("fault.attachment.unauthorizedPath");
       const info = await stat(ref);
@@ -578,7 +601,7 @@ export class PiAttachmentStore {
       return { mediaType: inline.mime, totalBytes: inline.bytes.byteLength };
     }
     if (isAbsolute(params.ref)) {
-      const authorizedMime = context?.authorizedLocalRefs?.get(params.ref);
+      const authorizedMime = lookupAuthorizedLocalMime(context?.authorizedLocalRefs, params.ref);
       const allowed = authorizedMime !== undefined || isWithinDir(params.ref, this.storageDir);
       if (!allowed) throw new Error("fault.attachment.unauthorizedPath");
       const info = await stat(params.ref);
