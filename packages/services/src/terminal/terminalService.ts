@@ -76,7 +76,13 @@ function isExecutable(command: string): boolean {
     const pathEnv = process.env.PATH;
     if (!pathEnv) return false;
 
-    return pathEnv.split(delimiter).some((dir) => {
+    return pathEnv.split(delimiter).some((rawDir) => {
+      // 修复原因：Windows PATH 允许用双引号包裹含空格目录（如 "C:\Program Files\PowerShell\7"），
+      // 直接 join 会保留字面引号导致 accessSync 失败、漏检 pwsh.exe 等终端 shell。
+      const dir = rawDir
+        .trim()
+        .replace(/^"(.*)"$/, "$1")
+        .trim();
       if (!dir) return false;
       try {
         accessSync(join(dir, command), constants.X_OK);

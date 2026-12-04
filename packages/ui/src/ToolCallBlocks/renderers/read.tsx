@@ -6,6 +6,7 @@ import {
   FOLDER_FILE_ICON_SRC,
   resolveFileDisplayDescriptor,
 } from "@/lib/fileDisplay.js";
+import { getPathLeaf, isAbsoluteFilePath, joinFilePath } from "@/lib/path.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { ToolLayout } from "../ToolLayout.js";
 import { ToolSnapshotFieldNotice } from "@/ToolCallBlocks/ToolSnapshotFieldNotice.js";
@@ -155,9 +156,7 @@ export function buildReadSummary(
   const input = toolCall.input;
   if (isPlainRecord(input) && Array.isArray(input.parsed_cmd)) {
     const cwd =
-      typeof input.cwd === "string" && input.cwd.trim().length > 0
-        ? input.cwd.trim().replace(/\/+$/, "")
-        : null;
+      typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : null;
 
     for (const item of input.parsed_cmd) {
       if (!isPlainRecord(item) || item.type !== "read") {
@@ -170,16 +169,19 @@ export function buildReadSummary(
         typeof item.name === "string" && item.name.trim().length > 0
           ? item.name.trim()
           : relativePath
-            ? (relativePath.split("/").filter(Boolean).pop() ?? relativePath)
+            ? getPathLeaf(relativePath)
             : undefined;
 
       if (!relativePath && !fileName) {
         continue;
       }
 
+      // 修复原因：Windows 绝对路径（如 C:\repo\a.ts 或 \\server\share\a.ts）不以 "/" 开头，
+      // 旧实现只按 startsWith("/") 与 split("/") 处理会把绝对路径重复拼接成 "C:\repo/C:\repo\a.ts"，
+      // 且相对反斜杠路径无法提取文件名；统一复用 @/lib/path.js 的跨平台路径辅助函数。
       const absolutePath =
-        relativePath && cwd && !relativePath.startsWith("/")
-          ? `${cwd}/${relativePath}`
+        relativePath && cwd && !isAbsoluteFilePath(relativePath)
+          ? joinFilePath(cwd, relativePath)
           : (relativePath ?? fileName ?? "read");
 
       // read 卡片之前只兼容 parsed_cmd 结构。

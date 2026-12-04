@@ -80,12 +80,15 @@ export function toFileUrl(path: string): string {
     return `file:///${encodeUriPathForFileUrl(normalizedPath)}`;
   }
 
-  if (normalizedPath.startsWith("/")) {
-    return `file://${encodeUriPathForFileUrl(normalizedPath)}`;
-  }
-
+  // 修复原因：UNC 路径（如 \\wsl.localhost\Ubuntu\a.html）经 backslash 替换后以 "//" 开头，
+  // 过去把 startsWith("/") 写在前面会导致 UNC 分支成为死代码并生成非法的四斜杠 file:////... URL。
+  // 必须先识别 UNC 再处理普通 POSIX 绝对路径。
   if (UNC_PATH_RE.test(path)) {
     return `file:${encodeUriPathForFileUrl(normalizedPath)}`;
+  }
+
+  if (normalizedPath.startsWith("/")) {
+    return `file://${encodeUriPathForFileUrl(normalizedPath)}`;
   }
 
   return encodeUriPathForFileUrl(normalizedPath);
