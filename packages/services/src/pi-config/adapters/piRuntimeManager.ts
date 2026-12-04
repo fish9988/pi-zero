@@ -143,7 +143,12 @@ export function resolveNpmCliLaunch(
     const pathVar = env["PATH"] ?? env["Path"] ?? env["path"] ?? "";
     const pathDirs = pathVar
       .split(";")
-      .map((raw) => raw.trim().replace(/^"(.*)"$/, "$1").trim())
+      .map((raw) =>
+        raw
+          .trim()
+          .replace(/^"(.*)"$/, "$1")
+          .trim(),
+      )
       .filter(Boolean);
 
     const cliJsCandidates: string[] = [

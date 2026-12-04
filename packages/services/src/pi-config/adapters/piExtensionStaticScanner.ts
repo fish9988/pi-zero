@@ -227,7 +227,11 @@ function extractPackageSources(obj: Record<string, unknown>): string[] {
   for (const entry of raw) {
     if (typeof entry === "string" && entry.trim()) {
       out.push(entry.trim());
-    } else if (isPlainRecord(entry) && typeof entry["source"] === "string" && entry["source"].trim()) {
+    } else if (
+      isPlainRecord(entry) &&
+      typeof entry["source"] === "string" &&
+      entry["source"].trim()
+    ) {
       out.push(entry["source"].trim());
     }
   }

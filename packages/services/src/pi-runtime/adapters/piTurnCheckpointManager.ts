@@ -31,10 +31,7 @@ export interface PiTurnCheckpointLookup {
   readonly turnId?: string | undefined;
 }
 
-function normalizePathKey(
-  rawPath: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
+function normalizePathKey(rawPath: string, platform: NodeJS.Platform = process.platform): string {
   // Bugfix 原因：Windows 文件路径盘符与目录名大小写不敏感，对比工具写入路径与 Git diff 路径需统一小写。
   const normalized = rawPath.trim().replace(/\\/g, "/");
   return platform === "win32" ? normalized.toLowerCase() : normalized;

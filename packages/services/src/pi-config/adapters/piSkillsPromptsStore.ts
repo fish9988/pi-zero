@@ -125,7 +125,12 @@ export async function scanSkillsDir(
       isDir = targetStat?.isDirectory() ?? false;
       isFile = targetStat?.isFile() ?? false;
     }
-    if (isFile && depth === 0 && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== "skill.md") {
+    if (
+      isFile &&
+      depth === 0 &&
+      /\.md$/i.test(entry.name) &&
+      entry.name.toLowerCase() !== "skill.md"
+    ) {
       const raw = await readPiTextIfExists(full);
       if (raw === null) continue;
       const fm = parseSimpleFrontmatter(raw);

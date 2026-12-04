@@ -124,9 +124,7 @@ export function createPiConfigService(
   // 必须立即使 `slashCache` 失效并广播 `resources` 变更，确保前端 `/` 菜单立刻呈现插件与扩展命令。
   const catalogSub = options.catalog?.onDidChange((snapshot) => {
     if (disposed) return;
-    const nextSig = JSON.stringify(
-      (snapshot.commands ?? []).map((c) => `${c.source}:${c.name}`),
-    );
+    const nextSig = JSON.stringify((snapshot.commands ?? []).map((c) => `${c.source}:${c.name}`));
     if (nextSig !== lastCatalogCommandSig) {
       lastCatalogCommandSig = nextSig;
       invalidateSlashCache();

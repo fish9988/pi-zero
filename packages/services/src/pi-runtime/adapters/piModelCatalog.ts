@@ -149,8 +149,7 @@ export class PiModelCatalog {
       defaultModel: input.defaultModel ?? input.models[0],
       defaultThinkingLevel: input.defaultThinkingLevel,
       commands: input.commands ?? this.snapshot.commands,
-      commandsProbed:
-        input.commands !== undefined ? true : (this.snapshot.commandsProbed ?? false),
+      commandsProbed: input.commands !== undefined ? true : (this.snapshot.commandsProbed ?? false),
       available: true,
     });
   }

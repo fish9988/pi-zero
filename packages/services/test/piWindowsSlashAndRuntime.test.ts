@@ -19,9 +19,7 @@ import { PiModelCatalog } from "#src/pi-runtime/adapters/piModelCatalog.js";
 import { PiRpcClient } from "#src/pi-runtime/adapters/piRpcClient.js";
 import { PiWorkspaceHub } from "#src/pi-runtime/adapters/piWorkspaceHub.js";
 
-const FAKE_PI_PATH = fileURLToPath(
-  new URL("./fixtures/fake-pi/fake-pi.mjs", import.meta.url),
-);
+const FAKE_PI_PATH = fileURLToPath(new URL("./fixtures/fake-pi/fake-pi.mjs", import.meta.url));
 
 describe("Pi Windows slash command parity & runtime fixes", () => {
   const cleanups: Array<() => Promise<void> | void> = [];
@@ -52,7 +50,11 @@ describe("Pi Windows slash command parity & runtime fixes", () => {
     const liveChangeListeners = new Set<
       (event: { workspacePath?: string; workspaceIdentity?: string }) => void
     >();
-    let liveCommands: Array<{ name: string; description?: string; source: "extension" | "prompt" | "skill" }> = [];
+    let liveCommands: Array<{
+      name: string;
+      description?: string;
+      source: "extension" | "prompt" | "skill";
+    }> = [];
     const fakeAgentService = {
       listDynamicCommands: vi.fn(async () => liveCommands),
       onDynamicCommandsChanged: (
@@ -91,9 +93,9 @@ describe("Pi Windows slash command parity & runtime fixes", () => {
       (c) => c.source === "extension",
     );
     expect(catalogExtCmd).toBeDefined();
-    expect(afterCatalog.some((c) => c.name === catalogExtCmd!.name && c.source === "extension")).toBe(
-      true,
-    );
+    expect(
+      afterCatalog.some((c) => c.name === catalogExtCmd!.name && c.source === "extension"),
+    ).toBe(true);
 
     // 3. 活体 PiRpcClient 就绪或 /reload 重启触发 onDynamicCommandsChanged 后，即使仍在 5 分钟 TTL 内也立即刷新为最新扩展命令。
     liveCommands = [
@@ -104,7 +106,9 @@ describe("Pi Windows slash command parity & runtime fixes", () => {
     }
     const afterLive = await configService.listSlashCommands({ workspacePath: workspaceDir });
     expect(
-      afterLive.some((c) => c.name === "win-live-ext" && c.descriptionEn === "Live extension command"),
+      afterLive.some(
+        (c) => c.name === "win-live-ext" && c.descriptionEn === "Live extension command",
+      ),
     ).toBe(true);
   });
 
@@ -166,11 +170,11 @@ describe("Pi Windows slash command parity & runtime fixes", () => {
 
   it("statically extracts CRLF registerCommand declarations, package manifests, nested skills, symlinked prompts, and Windows skill disable patterns", async () => {
     const crlfSource = [
-      'export default function ext(pi) {',
+      "export default function ext(pi) {",
       '  pi.registerCommand("dsh-compact", {',
       '    description: "Compact with DSH rules",',
-      '    handler: async () => {},',
-      '  });',
+      "    handler: async () => {},",
+      "  });",
       "  api.registerCommand('memory', {",
       "    description: 'Search supermemory',",
       "  });",
@@ -302,11 +306,9 @@ describe("Pi Windows slash command parity & runtime fixes", () => {
     const exeDir = path.join(tmpRoot, "volta-bin");
     await mkdir(exeDir, { recursive: true });
     await writeFile(path.join(exeDir, "npm.exe"), "stub", "utf8");
-    const exeLaunch = resolveNpmCliLaunch(
-      "win32",
-      { PATH: exeDir, ProgramFiles: tmpRoot },
-      ["install"],
-    );
+    const exeLaunch = resolveNpmCliLaunch("win32", { PATH: exeDir, ProgramFiles: tmpRoot }, [
+      "install",
+    ]);
     expect(exeLaunch.command).toBe(path.join(exeDir, "npm.exe"));
     expect(exeLaunch.args).toEqual(["install"]);
   });

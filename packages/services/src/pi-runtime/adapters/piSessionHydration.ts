@@ -559,7 +559,8 @@ export async function removeSessionFromWorkspaceBuckets(input: {
   const buckets = [
     ...(direct ? [direct] : []),
     ...[...input.workspaces.values()].filter(
-      (c) => c !== direct && (c.sessions.has(input.sessionId) || c.diskSessions.has(input.sessionId)),
+      (c) =>
+        c !== direct && (c.sessions.has(input.sessionId) || c.diskSessions.has(input.sessionId)),
     ),
   ];
   for (const bucket of buckets) {
