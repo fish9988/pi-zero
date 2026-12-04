@@ -267,7 +267,7 @@ export const Attachment = ({
           variant === "inline" && [
             "flex h-8 select-none items-center gap-0.5",
             "overflow-hidden rounded-md border border-border p-1 pr-2.5",
-            "font-medium text-ui-base transition-all",
+            "font-medium text-ui-base transition-[color,background-color,border-color,transform] duration-150 ease-[var(--zcode-ease-out)]",
             "bg-background",
             "[--attachment-bg:var(--color-background)]",
           ],

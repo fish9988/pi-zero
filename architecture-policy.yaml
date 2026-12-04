@@ -1508,6 +1508,22 @@ modules:
       - packages/ui/src/custom-appearance/contract.ts
     layers:
       adapters: .
+  # motion-ui：由 architecture:adopt 登记
+  - id: motion-ui
+    roots:
+      - packages/ui/src/motion
+      - packages/ui/src/components/ui/copy-state-icon.tsx
+    managed: true
+    requires:
+      - ui
+    publicEntrypoints:
+      - packages/ui/src/motion/index.ts
+      - packages/ui/src/motion/contract.ts
+      - packages/ui/src/motion/tokens.ts
+      - packages/ui/src/components/ui/copy-state-icon.tsx
+    layers:
+      ui: .
+    owner: ui
 global:
   newFilesEnforcedSince: 2026-09-10
   acceptedUpstreamCommits: []

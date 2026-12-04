@@ -146,44 +146,59 @@ export const ProjectSidebarListHeader = memo(function ProjectSidebarListHeader({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      {isFilterVisible && onFilterQueryChange ? (
-        <div className="shrink-0 px-2 pb-2" data-testid="sidebar-filter-bar">
-          <div className="relative flex min-w-0 items-center">
-            <Search
-              className="pointer-events-none absolute left-2 size-3.5 text-foreground-subtlest"
-              aria-hidden="true"
-            />
-            <input
-              ref={filterInputRef}
-              type="text"
-              value={filterQuery}
-              onChange={(event) => onFilterQueryChange(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  onFilterQueryChange("");
-                  setFilterOpen(false);
-                }
-              }}
-              placeholder={intl.formatMessage({ id: "taskSearch.placeholder" })}
-              aria-label={intl.formatMessage({ id: "taskSearch.placeholder" })}
-              data-testid="sidebar-filter-input"
-              className="h-7 w-full min-w-0 rounded-lg border border-input-border bg-input pl-7 pr-6 text-mobile-input-safe text-foreground placeholder:text-foreground-subtlest transition-colors hover:border-input-border-hover focus:border-input-border-focused focus:bg-input-focused focus:outline-none sm:text-ui-sm"
-            />
-            {filterQuery ? (
-              <button
-                type="button"
-                aria-label={intl.formatMessage({ id: "archives.clearSearch" })}
-                data-testid="sidebar-filter-clear"
-                onClick={() => {
-                  onFilterQueryChange("");
-                  filterInputRef.current?.focus();
-                }}
-                className="absolute right-1.5 flex size-4 items-center justify-center rounded-sm text-foreground-subtlest transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-border-focused"
-              >
-                <X className="size-3" />
-              </button>
-            ) : null}
+      {onFilterQueryChange ? (
+        <div
+          aria-hidden={!isFilterVisible || undefined}
+          inert={!isFilterVisible || undefined}
+          className={cn(
+            "grid shrink-0 transition-[grid-template-rows,opacity] duration-[180ms] ease-[var(--zcode-ease-out)] motion-reduce:transition-none",
+            isFilterVisible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+          )}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div
+              className="px-2 pb-2"
+              data-testid={isFilterVisible ? "sidebar-filter-bar" : undefined}
+            >
+              <div className="relative flex min-w-0 items-center">
+                <Search
+                  className="pointer-events-none absolute left-2 size-3.5 text-foreground-subtlest"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={filterInputRef}
+                  type="text"
+                  tabIndex={isFilterVisible ? undefined : -1}
+                  value={filterQuery}
+                  onChange={(event) => onFilterQueryChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.stopPropagation();
+                      onFilterQueryChange("");
+                      setFilterOpen(false);
+                    }
+                  }}
+                  placeholder={intl.formatMessage({ id: "taskSearch.placeholder" })}
+                  aria-label={intl.formatMessage({ id: "taskSearch.placeholder" })}
+                  data-testid={isFilterVisible ? "sidebar-filter-input" : undefined}
+                  className="h-7 w-full min-w-0 rounded-lg border border-input-border bg-input pl-7 pr-6 text-mobile-input-safe text-foreground placeholder:text-foreground-subtlest transition-colors hover:border-input-border-hover focus:border-input-border-focused focus:bg-input-focused focus:outline-none sm:text-ui-sm"
+                />
+                {filterQuery ? (
+                  <button
+                    type="button"
+                    aria-label={intl.formatMessage({ id: "archives.clearSearch" })}
+                    data-testid="sidebar-filter-clear"
+                    onClick={() => {
+                      onFilterQueryChange("");
+                      filterInputRef.current?.focus();
+                    }}
+                    className="absolute right-1.5 flex size-4 items-center justify-center rounded-sm text-foreground-subtlest transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-input-border-focused"
+                  >
+                    <X className="size-3" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </div>
         </div>
       ) : null}

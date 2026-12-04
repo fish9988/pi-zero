@@ -21,14 +21,14 @@ function CollapsibleContent({
       data-slot="collapsible-content"
       className={cn(
         "overflow-hidden",
-        "data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up data-[state=closed]:[animation-fill-mode:forwards] transition-none duration-300 ease-in-out",
+        "data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up data-[state=closed]:[animation-fill-mode:forwards] transition-none duration-[240ms] ease-[var(--zcode-ease-out)] motion-reduce:animate-none",
         "data-[state=open]:[&>div]:animate-in data-[state=open]:[&>div]:fade-in-0",
         "data-[state=closed]:[&>div]:animate-out data-[state=closed]:[&>div]:fade-out-0 data-[state=closed]:[&>div]:[animation-fill-mode:forwards]",
         className,
       )}
       {...props}
     >
-      <div className="transition-none duration-300 ease-in-out">
+      <div className="transition-none duration-[240ms] ease-[var(--zcode-ease-out)]">
         {/* Bugfix: 大会话 resize trace 显示 collapsible 动画层只设置 duration/ease 时，
             浏览器会用默认 transition-property: all 动画 scrollbar-color，拖拽窗口时触发非合成动画。
             这里显式禁用 CSS transition，只保留 animate-in/out 的关键帧动画。 */}

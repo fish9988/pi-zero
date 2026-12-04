@@ -323,7 +323,10 @@ export function ToastMessageView({
   return (
     <div
       className={cn(
-        "rounded-2xl border bg-toast/60 text-ui-base shadow-lg backdrop-blur-xl transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.77,0,0.175,1)] motion-reduce:transform-none motion-reduce:transition-opacity",
+        "rounded-2xl border bg-toast/60 text-ui-base shadow-lg backdrop-blur-xl transition-[transform,opacity] motion-reduce:transform-none motion-reduce:transition-opacity",
+        visible
+          ? "duration-[220ms] ease-[var(--zcode-ease-out)]"
+          : "duration-150 ease-[var(--zcode-ease-in)]",
         isSourceServerUpdate
           ? "w-[min(480px,calc(100vw-2rem))] border-popover-border text-foreground"
           : isUpdate
@@ -334,15 +337,15 @@ export function ToastMessageView({
         // Bug 原因：右上角 Toast 曾复用顶部居中的纵向缩放动画，无法表达其从右侧进入的空间关系。
         isTopRight
           ? visible
-            ? "translate-x-0 opacity-100"
-            : "translate-x-[calc(100%+1rem)] opacity-0"
+            ? "translate-x-0 scale-100 opacity-100"
+            : "translate-x-[calc(100%+1rem)] scale-[0.98] opacity-0"
           : isBottom
             ? visible
               ? "translate-y-0 scale-100 opacity-100"
-              : "translate-y-1 scale-[0.98] opacity-0"
+              : "translate-y-2 scale-[0.96] opacity-0"
             : visible
               ? "translate-y-0 scale-100 opacity-100"
-              : "-translate-y-1 scale-[0.98] opacity-0",
+              : "-translate-y-2 scale-[0.96] opacity-0",
       )}
     >
       {isSourceServerUpdate ? (

@@ -88,6 +88,7 @@ body,
 
 :root {
   --shadow-composer-soft: 0 0 #0000;
+  --shadow-composer-focus: 0 2px 6px rgb(0 0 0 / 5%), 0 10px 26px rgb(0 0 0 / 6%);
   --ui-font-size: 14px;
   --color-remote-continuity-panel: #202124;
   --color-remote-continuity-panel-surface: #2c2d30;
@@ -377,6 +378,7 @@ body {
 }
 
 .dark {
+  --shadow-composer-focus: 0 2px 8px rgb(0 0 0 / 28%), 0 10px 28px rgb(0 0 0 / 32%);
   --animated-gradient-text-strong: rgba(255, 255, 255, 1);
   --animated-gradient-text-soft: rgba(255, 255, 255, 0.2);
   --color-background: var(--color-neutral-900);
@@ -555,6 +557,7 @@ body {
 
 .theme-zai-light {
   --shadow-composer-soft: 0 1px 3px rgb(0 0 0 / 4%), 0 6px 18px rgb(0 0 0 / 4%);
+  --shadow-composer-focus: 0 2px 6px rgb(0 0 0 / 5%), 0 10px 26px rgb(0 0 0 / 6%);
   --animated-gradient-text-strong: rgba(13, 13, 13, 1);
   --animated-gradient-text-soft: rgba(13, 13, 13, 0.22);
   --color-background: #f8f8f8;
@@ -720,6 +723,7 @@ body {
 }
 
 .theme-zai-dark {
+  --shadow-composer-focus: 0 2px 8px rgb(0 0 0 / 28%), 0 10px 28px rgb(0 0 0 / 32%);
   --animated-gradient-text-strong: rgba(255, 255, 255, 1);
   --animated-gradient-text-soft: rgba(255, 255, 255, 0.22);
   --color-background: #161616;
@@ -1121,6 +1125,14 @@ body {
   --zcode-reveal-ease: ease-out;
   --zcode-enter-duration: 260ms;
   --zcode-enter-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Tactile Operational Motion 统一时长与缓动（与 packages/ui/src/motion/tokens.ts 保持一致）。 */
+  --zcode-duration-micro: 120ms;
+  --zcode-duration-fast: 160ms;
+  --zcode-duration-base: 200ms;
+  --zcode-duration-enter: 240ms;
+  --zcode-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --zcode-ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --zcode-ease-in: cubic-bezier(0.4, 0, 1, 1);
 }
 
 /* 逐字 / 逐词浮现。只动 opacity：文本从第一帧起就占满最终位置，高度恒定，
@@ -1165,9 +1177,21 @@ body {
   will-change: opacity;
 }
 
+@keyframes zcode-chat-loading-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 [data-zcode-chat-loading-animate="true"] {
-  animation: zcode-stream-text-in var(--zcode-enter-duration) var(--zcode-enter-ease) both;
-  will-change: opacity;
+  animation: zcode-chat-loading-in var(--zcode-enter-duration) var(--zcode-ease-out) both;
+  will-change: opacity, transform;
 }
 
 /* Bugfix: Radix Collapsible 在测量 closed 高度时会写入 inline animation-name:none。
@@ -2325,6 +2349,10 @@ body {
 }
 
 /* Mention 图标不进入 TextNode DOM，避免首部 img/svg 截断 Lexical 原生选区映射。 */
+.prompt-mention {
+  animation: zcode-chip-pop var(--zcode-duration-fast) var(--zcode-ease-spring) both;
+}
+
 .prompt-mention::before {
   content: "";
   width: 1rem;
@@ -2333,6 +2361,228 @@ body {
   background: var(--mention-icon-color, transparent) var(--mention-image, none) center / contain
     no-repeat;
   mask: var(--mention-mask, none) center / contain no-repeat;
+}
+
+/* === Tactile Operational Motion 微动效体系（specs/pi-zero-windows-parity-and-motion-polish.md） === */
+
+/* 仅对非 Highspeed 普通输入壳施加柔和聚焦抬升，隔离 Highspeed 专属紫光。 */
+:not([data-highspeed-composer="true"]) > form > [data-composer-layout]:focus-within {
+  box-shadow: var(--shadow-composer-focus);
+}
+
+/* 输入框底部 1.5px 键入呼吸微光：仅在聚焦且非 Highspeed 态显现，由 WAAPI 驱动脉冲，零 React 重渲染。 */
+.zcode-composer-typing-bar {
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 18px;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--color-foreground) 34%, transparent) 50%,
+    transparent 100%
+  );
+  opacity: 0;
+  transform: scaleX(0.32);
+  transform-origin: center;
+  transition:
+    opacity var(--zcode-duration-base) var(--zcode-ease-out),
+    transform var(--zcode-duration-enter) var(--zcode-ease-out);
+}
+
+[data-composer-layout]:focus-within .zcode-composer-typing-bar {
+  opacity: 0.42;
+  transform: scaleX(0.68);
+}
+
+[data-highspeed-composer="true"] .zcode-composer-typing-bar {
+  display: none;
+}
+
+/* Placeholder 柔和淡入微滑，不触碰 Lexical contenteditable 选区。 */
+.zcode-placeholder-glide {
+  transition:
+    opacity var(--zcode-duration-fast) var(--zcode-ease-out),
+    transform var(--zcode-duration-fast) var(--zcode-ease-out);
+}
+
+@starting-style {
+  .zcode-placeholder-glide {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+}
+
+@keyframes zcode-chip-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zcode-drag-overlay-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.zcode-drag-overlay-in {
+  animation: zcode-drag-overlay-in var(--zcode-duration-fast) var(--zcode-ease-out) both;
+}
+
+@keyframes zcode-send-ready-pop {
+  0% {
+    transform: scale(0.92);
+  }
+
+  58% {
+    transform: scale(1.06);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+.zcode-send-ready-pop {
+  animation: zcode-send-ready-pop var(--zcode-duration-base) var(--zcode-ease-spring);
+}
+
+@keyframes zcode-send-launch {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  42% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  43% {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.zcode-send-launch {
+  animation: zcode-send-launch 190ms var(--zcode-ease-out);
+}
+
+@keyframes zcode-mention-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.zcode-mention-panel-in {
+  transform-origin: bottom center;
+  animation: zcode-mention-panel-in var(--zcode-duration-fast) var(--zcode-ease-out) both;
+}
+
+@keyframes zcode-fresh-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 仅对本次新发 live-tail 轮的用户气泡播放入场，不干扰历史虚拟列表测高。 */
+[data-v4-fresh-turn="true"] [data-v4-user-input-bubble] {
+  transform-origin: bottom right;
+  animation: zcode-fresh-bubble-in 220ms var(--zcode-ease-out) both;
+}
+
+/* 折叠块打开时轻微上浮展开，保持外层 CollapsibleContent 的 transition-none 性能护栏。 */
+@keyframes zcode-collapsible-content-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+[data-slot="collapsible-content"][data-state="open"] > div {
+  animation: zcode-collapsible-content-unfold 240ms var(--zcode-ease-out) both;
+}
+
+/* 侧栏激活任务左侧 2.5px 竖条微缩展，零额外 DOM。 */
+.zcode-sidebar-active-pill {
+  position: relative;
+}
+
+.zcode-sidebar-active-pill::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 9999px;
+  background-color: color-mix(in oklab, var(--color-foreground) 72%, transparent);
+  opacity: 0;
+  transform: scaleY(0.25);
+  transform-origin: center;
+  transition:
+    transform var(--zcode-duration-fast) var(--zcode-ease-spring),
+    opacity var(--zcode-duration-micro) var(--zcode-ease-out);
+  pointer-events: none;
+}
+
+.zcode-sidebar-active-pill[data-sidebar-active="true"]::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-mention,
+  .zcode-drag-overlay-in,
+  .zcode-send-ready-pop,
+  .zcode-send-launch,
+  .zcode-mention-panel-in,
+  [data-v4-fresh-turn="true"] [data-v4-user-input-bubble],
+  [data-slot="collapsible-content"][data-state="open"] > div {
+    animation: none !important;
+  }
+
+  .zcode-composer-typing-bar,
+  .zcode-placeholder-glide,
+  .zcode-sidebar-active-pill::before {
+    transition: none !important;
+  }
 }
 
 .prompt-mention[data-mention-category="plugins"]::before {

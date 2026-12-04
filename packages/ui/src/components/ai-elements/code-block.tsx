@@ -9,7 +9,8 @@
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { cn } from "../lib/utils.js";
-import { CheckIcon, CopyIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
+import { Maximize2Icon, WrapTextIcon } from "lucide-react";
+import { CopyStateIcon } from "@/components/ui/copy-state-icon.js";
 import type { ComponentProps, CSSProperties, HTMLAttributes } from "react";
 import {
   createContext,
@@ -518,8 +519,6 @@ export const CodeBlockCopyButton = ({
     [],
   );
 
-  const Icon = isCopied ? CheckIcon : CopyIcon;
-
   return (
     <ControlHintTooltip title={label} side="top">
       <Button
@@ -531,7 +530,7 @@ export const CodeBlockCopyButton = ({
         variant="ghost"
         {...props}
       >
-        {children ?? <Icon className="size-3.5" />}
+        {children ?? <CopyStateIcon copied={isCopied} className="size-3.5" />}
       </Button>
     </ControlHintTooltip>
   );

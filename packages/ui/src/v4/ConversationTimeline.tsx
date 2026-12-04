@@ -17,8 +17,10 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { flushSync } from "react-dom";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownIcon } from "lucide-react";
+import { ZCODE_MOTION_EASE } from "@/motion/tokens.js";
 import { TID_V4_TIMELINE, TID_V4_TIMELINE_BOTTOM } from "@zcode/shared/test-ids";
 import type {
   ApiRetryState,
@@ -148,35 +150,60 @@ function isEditableScrollTarget(target: EventTarget | null): boolean {
 
 // v4 时间线重写滚动控件时把可访问名称误做成了可见文字，偏离旧版
 // 的圆形下箭头样式；这里集中渲染图标按钮，避免两个定位分支再次产生视觉差异。
+// 外层固定定位壳承载 -translate-x-1/2，内层 motion.div 只做 translateY + scale，避免 transform 覆盖居中偏移。
 function ConversationBackToBottomButton({
-  className,
+  visible,
+  containerClassName,
   label,
   onClick,
 }: {
-  className: string;
+  visible: boolean;
+  containerClassName: string;
   label: string;
   onClick: () => void;
 }) {
+  const prefersReducedMotion = useReducedMotion() === true;
   return (
-    <Button
-      aria-label={label}
-      title={label}
-      type="button"
-      size="icon"
-      variant="outline"
-      className={cn("rounded-full bg-card hover:bg-card-selected", className)}
-      data-testid={TID_V4_TIMELINE_BOTTOM}
-      onClick={() =>
-        runUserAction({
-          input: { featureId: "conversation.navigation", action: "jump_bottom", trigger: "button" },
-          operation: onClick,
-          completed: { resultSource: "local_commit" },
-          failureStage: "timeline_scroll",
-        })
-      }
-    >
-      <ArrowDownIcon className="size-4" />
-    </Button>
+    <div className={cn("pointer-events-none", containerClassName)}>
+      <AnimatePresence initial={false}>
+        {visible ? (
+          <motion.div
+            key="back-to-bottom"
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 10, scale: 0.88 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.9 }}
+            transition={{
+              duration: prefersReducedMotion ? 0 : 0.18,
+              ease: ZCODE_MOTION_EASE.out,
+            }}
+          >
+            <Button
+              aria-label={label}
+              title={label}
+              type="button"
+              size="icon"
+              variant="outline"
+              className="group/bottom-btn pointer-events-auto rounded-full bg-card shadow-sm hover:bg-card-selected"
+              data-testid={TID_V4_TIMELINE_BOTTOM}
+              onClick={() =>
+                runUserAction({
+                  input: {
+                    featureId: "conversation.navigation",
+                    action: "jump_bottom",
+                    trigger: "button",
+                  },
+                  operation: onClick,
+                  completed: { resultSource: "local_commit" },
+                  failureStage: "timeline_scroll",
+                })
+              }
+            >
+              <ArrowDownIcon className="size-4 transition-transform duration-150 ease-out group-hover/bottom-btn:translate-y-0.5 motion-reduce:transition-none" />
+            </Button>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
   );
 }
 
@@ -504,6 +531,38 @@ function ConversationTimelineImpl({
     () => splitConversationTimelineLiveTail(renderUnits),
     [renderUnits],
   );
+  // 仅标记当前会话内新发出的 live-tail 轮，确保新消息气泡入场滑入、而切会话恢复或历史滚动零重播。
+  const liveUnitKey = liveUnit?.key ?? null;
+  const liveUnitRunning = liveUnit?.isRunning === true;
+  const [freshTurnState, setFreshTurnState] = useState<{
+    sessionKey: string;
+    lastLiveKey: string | null;
+    freshLiveKey: string | null;
+  }>(() => ({
+    sessionKey,
+    lastLiveKey: liveUnitKey,
+    freshLiveKey: null,
+  }));
+  if (freshTurnState.sessionKey !== sessionKey) {
+    setFreshTurnState({
+      sessionKey,
+      lastLiveKey: liveUnitKey,
+      freshLiveKey: null,
+    });
+  } else if (liveUnitKey !== freshTurnState.lastLiveKey) {
+    const isFresh =
+      liveUnitKey !== null &&
+      (freshTurnState.lastLiveKey !== null || (liveUnitRunning && renderUnitCount === 1));
+    setFreshTurnState({
+      sessionKey,
+      lastLiveKey: liveUnitKey,
+      freshLiveKey: isFresh ? liveUnitKey : null,
+    });
+  }
+  const isFreshLiveTurn =
+    liveUnitKey !== null &&
+    freshTurnState.sessionKey === sessionKey &&
+    freshTurnState.freshLiveKey === liveUnitKey;
   const historyHasRunningUnit = useMemo(
     () => renderUnits.history.some((unit) => unit.isRunning),
     [renderUnits.history],
@@ -2201,6 +2260,7 @@ function ConversationTimelineImpl({
                   data-index={liveUnitIndex}
                   data-v4-live-tail="true"
                   data-v4-running-live-tail={liveUnit.isRunning ? "true" : undefined}
+                  data-v4-fresh-turn={isFreshLiveTurn ? "true" : undefined}
                   data-v4-turn-unit="true"
                   data-turn-id={liveUnit.turnId}
                   data-v4-timeline-content-column="true"
@@ -2282,18 +2342,16 @@ function ConversationTimelineImpl({
                 )}
               >
                 <div data-v4-back-to-bottom-anchor="composer-dock" className="relative">
-                  {backToBottomVisible ? (
-                    <ConversationBackToBottomButton
-                      // 分屏下 composer 属于滚动视口内的 sticky dock；按钮若挂在
-                      // timeline 外层 absolute bottom，会相对整个 pane 落到 input 下方。
-                      //
-                      // 圆钮采用自己的居中定位；`pointer-events-auto` 保留：
-                      // 它是"按钮点得动"唯一可断言的契约。
-                      className="pointer-events-auto absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2 shadow-sm"
-                      label={intl.formatMessage({ id: "chat.scrollToBottom" })}
-                      onClick={handleBackToBottom}
-                    />
-                  ) : null}
+                  <ConversationBackToBottomButton
+                    visible={backToBottomVisible}
+                    // 分屏下 composer 属于滚动视口内的 sticky dock；按钮若挂在
+                    // timeline 外层 absolute bottom，会相对整个 pane 落到 input 下方。
+                    //
+                    // 圆钮采用自己的居中定位；内部按钮保留 `pointer-events-auto` 契约。
+                    containerClassName="absolute bottom-full left-1/2 z-30 mb-2 -translate-x-1/2"
+                    label={intl.formatMessage({ id: "chat.scrollToBottom" })}
+                    onClick={handleBackToBottom}
+                  />
                   {bottomDock}
                 </div>
               </div>
@@ -2301,9 +2359,10 @@ function ConversationTimelineImpl({
           ) : null}
         </div>
       </div>
-      {backToBottomVisible && !bottomDock ? (
+      {!bottomDock ? (
         <ConversationBackToBottomButton
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-sm"
+          visible={backToBottomVisible}
+          containerClassName="absolute bottom-3 left-1/2 -translate-x-1/2"
           label={intl.formatMessage({ id: "chat.scrollToBottom" })}
           onClick={handleBackToBottom}
         />

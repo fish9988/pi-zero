@@ -236,7 +236,8 @@ export function ToolSummaryRow(props: ToolSummaryRowProps) {
             data-summary-chevron
             aria-hidden
             className={cn(
-              "size-4 text-foreground-subtlest opacity-0 transition-transform transition-opacity duration-200 ease-out will-change-transform group-hover/tool-summary:opacity-100 shrink-0",
+              // Bugfix：Tailwind v4 中同时写 transition-transform transition-opacity 时后者会覆盖 transition-property，导致箭头展开瞬间跳变。
+              "size-4 text-foreground-subtlest opacity-0 transition-[transform,opacity] duration-200 ease-out will-change-transform group-hover/tool-summary:opacity-100 motion-reduce:transition-none shrink-0",
               isExpanded ? "rotate-90 opacity-100" : "rotate-0",
               forceOpen && "opacity-100",
             )}
@@ -354,7 +355,8 @@ export function ConsecutiveSummaryGroup({
             data-summary-chevron
             aria-hidden
             className={cn(
-              "size-4 shrink-0 text-foreground-subtlest opacity-0 transition-transform transition-opacity group-hover/tool-summary:opacity-100 group-focus-visible/tool-summary:opacity-100",
+              // Bugfix：Tailwind v4 中同时写 transition-transform transition-opacity 时后者会覆盖 transition-property，导致分组箭头无旋转过渡。
+              "size-4 shrink-0 text-foreground-subtlest opacity-0 transition-[transform,opacity] duration-200 ease-out group-hover/tool-summary:opacity-100 group-focus-visible/tool-summary:opacity-100 motion-reduce:transition-none",
               open && "rotate-90",
             )}
           />
